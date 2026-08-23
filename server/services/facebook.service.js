@@ -1,31 +1,9 @@
 ﻿const https = require("https");
 const http = require("http");
-const fs = require("fs");
-const path = require("path");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-function loadCookiesString() {
-  try {
-    const env = require("../config/env");
-    const cookiesFile = env.COOKIES_FILE || path.join(__dirname, "..", "cookies.txt");
-    if (!fs.existsSync(cookiesFile)) return "";
-    const content = fs.readFileSync(cookiesFile, "utf-8");
-    const lines = content.split("\n").filter((l) => l && !l.startsWith("#"));
-    const cookies = [];
-    for (const line of lines) {
-      const parts = line.split("\t");
-      if (parts.length >= 7) {
-        cookies.push(`${parts[5]}=${parts[6]}`);
-      }
-    }
-    return cookies.join("; ");
-  } catch {
-    return "";
-  }
-}
 
 function decodeHtmlEntities(str) {
   if (!str) return str;
@@ -242,8 +220,6 @@ async function scrapeWithHttp(url) {
     url,
   ];
 
-  const cookieStr = loadCookiesString() || "";
-
   for (const tryUrl of urls) {
     try {
       const result = await new Promise((resolve, reject) => {
@@ -256,7 +232,6 @@ async function scrapeWithHttp(url) {
             Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
             "Accept-Encoding": "identity",
-            ...(cookieStr ? { Cookie: cookieStr } : {}),
           },
         }, (res) => {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
@@ -309,12 +284,7 @@ async function getFacebookInfo(url) {
 
   if (!result || (result.images.length === 0 && result.videos.length === 0)) {
     throw new AppError(
-      "No downloadable media found in this Facebook post.\n\n" +
-      "This content may require authentication. To download Facebook content:\n" +
-      '1. Install "Get cookies.txt LOCALLY" Chrome extension\n' +
-      "2. Log into Facebook in Chrome\n" +
-      "3. Visit facebook.com, click the extension icon, export cookies\n" +
-      "4. Upload the cookies.txt file via the upload button",
+      "No downloadable media found in this Facebook post. The content may be private, deleted, or require a Facebook login.",
       400
     );
   }

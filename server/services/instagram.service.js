@@ -1,38 +1,15 @@
 const https = require("https");
 const http = require("http");
-const fs = require("fs");
-const path = require("path");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-function loadCookiesString() {
-  try {
-    const env = require("../config/env");
-    const cookiesFile = env.COOKIES_FILE || path.join(__dirname, "..", "cookies.txt");
-    if (!fs.existsSync(cookiesFile)) return "";
-    const content = fs.readFileSync(cookiesFile, "utf-8");
-    const lines = content.split("\n").filter((l) => l && !l.startsWith("#"));
-    const cookies = [];
-    for (const line of lines) {
-      const parts = line.split("\t");
-      if (parts.length >= 7) {
-        cookies.push(`${parts[5]}=${parts[6]}`);
-      }
-    }
-    return cookies.join("; ");
-  } catch {
-    return "";
-  }
-}
 
 function httpGet(url, opts = {}) {
   const mod = url.startsWith("https") ? https : http;
   return new Promise((resolve, reject) => {
     try {
       const u = new URL(url);
-      const cookieStr = loadCookiesString();
       mod.get({
         hostname: u.hostname,
         path: u.pathname + u.search,
@@ -41,7 +18,6 @@ function httpGet(url, opts = {}) {
           Accept: opts.accept || "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           "Accept-Language": "en-US,en;q=0.9",
           "Accept-Encoding": "identity",
-          ...(cookieStr ? { Cookie: cookieStr } : {}),
           ...opts.headers,
         },
       }, (res) => {
@@ -62,7 +38,6 @@ function httpGet(url, opts = {}) {
 
 function httpPost(url, postData, headers = {}) {
   const u = new URL(url);
-  const cookieStr = loadCookiesString();
   return new Promise((resolve, reject) => {
     const req = https.request({
       hostname: u.hostname,
@@ -72,7 +47,6 @@ function httpPost(url, postData, headers = {}) {
         "User-Agent": UA,
         "Content-Type": "application/x-www-form-urlencoded",
         "Content-Length": Buffer.byteLength(postData),
-        ...(cookieStr ? { Cookie: cookieStr } : {}),
         ...headers,
       },
     }, (res) => {
@@ -547,7 +521,7 @@ async function getInstagramInfo(url) {
 
   if (!result || (result.images.length === 0 && result.videos.length === 0)) {
     throw new AppError(
-      "No media found in this Instagram post. It may be private, deleted, or require authentication. Try uploading cookies via POST /api/cookies.",
+      "No media found in this Instagram post. It may be private, deleted, or require an Instagram login.",
       400
     );
   }
@@ -706,7 +680,6 @@ async function getInstagramInfo(url) {
 async function downloadInstagramFile(fileUrl, outputPath) {
   const fs = require("fs");
   return new Promise((resolve, reject) => {
-    const cookieStr = loadCookiesString();
     const doRequest = (reqUrl) => {
       try {
         const u = new URL(reqUrl);
@@ -718,7 +691,6 @@ async function downloadInstagramFile(fileUrl, outputPath) {
             "User-Agent": UA,
             Referer: "https://www.instagram.com/",
             Accept: "*/*",
-            ...(cookieStr ? { Cookie: cookieStr } : {}),
           },
         }, (res) => {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {

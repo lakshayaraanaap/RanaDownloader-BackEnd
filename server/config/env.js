@@ -54,8 +54,6 @@ const env = {
 
   // Directory containing ffmpeg/ffprobe binaries. Empty = resolve from PATH.
   FFMPEG_PATH: process.env.FFMPEG_PATH || "",
-
-  COOKIES_FILE: process.env.COOKIES_FILE || "",
 };
 
 module.exports = env;

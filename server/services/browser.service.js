@@ -1,7 +1,5 @@
 ﻿/* global document */
 const puppeteer = require("puppeteer");
-const fs = require("fs");
-const path = require("path");
 const logger = require("../utils/logger");
 
 let browserInstance = null;
@@ -56,38 +54,6 @@ async function closeBrowser() {
     browserInstance = null;
   }
   browserLaunchPromise = null;
-}
-
-function loadCookiesString() {
-  try {
-    const env = require("../config/env");
-    const cookiesFile = env.COOKIES_FILE || path.join(__dirname, "..", "cookies.txt");
-    if (!fs.existsSync(cookiesFile)) return null;
-    const content = fs.readFileSync(cookiesFile, "utf-8");
-    const lines = content.split("\n").filter((l) => l && !l.startsWith("#"));
-    const cookies = [];
-    for (const line of lines) {
-      const parts = line.split("\t");
-      if (parts.length >= 7) {
-        const domain = parts[0];
-        const pathVal = parts[2];
-        const secure = parts[3] === "TRUE";
-        const name = parts[5];
-        const value = parts[6];
-        cookies.push({
-          name,
-          value,
-          domain: domain.startsWith(".") ? domain : "." + domain,
-          path: pathVal || "/",
-          secure,
-          httpOnly: false,
-        });
-      }
-    }
-    return cookies.length > 0 ? cookies : null;
-  } catch {
-    return null;
-  }
 }
 
 async function scrapeUrl(url, opts = {}) {
@@ -151,20 +117,6 @@ async function scrapeUrl(url, opts = {}) {
     await page.setUserAgent(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     );
-
-    // Set cookies if available
-    const cookies = loadCookiesString();
-    if (cookies && cookies.length > 0) {
-      try {
-        const domain = new URL(url).hostname;
-        const relevantCookies = cookies.filter((c) =>
-          domain.includes(c.domain.replace(/^\./, ""))
-        );
-        if (relevantCookies.length > 0) {
-          await page.setCookie(...relevantCookies);
-        }
-      } catch {}
-    }
 
     await page.goto(url, { waitUntil: waitFor, timeout });
 
@@ -385,4 +337,4 @@ async function scrapeUrl(url, opts = {}) {
 process.on("SIGINT", closeBrowser);
 process.on("SIGTERM", closeBrowser);
 
-module.exports = { getBrowser, scrapeUrl, loadCookiesString };
+module.exports = { getBrowser, scrapeUrl };

@@ -39,15 +39,6 @@ function getDlFlags(url, platformKey) {
   const flags = [...baseFlagsFor(platformKey), "--concurrent-fragments", "4", "--no-mtime"];
   if (platformKey === "YOUTUBE") {
     flags.push("--extractor-args", "youtube:player_client=web_embedded");
-  } else {
-    const env = require("../config/env");
-    const fs = require("fs");
-    const path = require("path");
-
-    const cookiesFile = env.COOKIES_FILE || path.join(__dirname, "..", "cookies.txt");
-    if (fs.existsSync(cookiesFile)) {
-      flags.push("--cookies", cookiesFile);
-    }
   }
   return flags;
 }
@@ -72,6 +63,8 @@ function toVimeoPlayerUrl(rawUrl) {
 // Translates common yt-dlp failure signatures into a short user-facing hint.
 function ytDlpFailureHint(stderr) {
   const s = String(stderr);
+  if (/Sign in to confirm you.re not a bot|bot verification|confirm you're not a bot/i.test(s))
+    return " YouTube is blocking this server's IP with a bot check — please try again in a few minutes.";
   if (/age.restrict|Sign in to confirm your age/i.test(s)) return " This content is age-restricted.";
   if (/geo.?restrict|not available in your country|blocked it in your country/i.test(s)) return " This content is blocked in your region.";
   if (/\b403\b/.test(s)) return " The site refused the request (HTTP 403) � this is usually temporary, try again shortly.";
@@ -156,33 +149,46 @@ function fetchRumbleThumb(pageUrl) {
   });
 }
 
-function isVkAudioUrl(u) {
-  return /^(https?:\/\/)?(www\.|m\.)?(vk\.com|vk\.ru)\/audio/i.test(u);
+// YouTube answers datacenter IPs (Render/Vercel/AWS) with a "confirm you're
+// not a bot" gate. The tv/web_safari player clients usually bypass it, so a
+// failed anonymous attempt is retried once with those clients forced.
+const YOUTUBE_BOT_RETRY_ARGS = ["--extractor-args", "youtube:player_client=tv,web_safari"];
+
+function isYoutubeBotBlock(stderr) {
+  return /Sign in to confirm you.re not a bot|bot verification/i.test(String(stderr));
 }
 
 async function ytDlpGetInfo(url, platformKey) {
   const flags = [...baseFlagsFor(platformKey)];
-  if (platformKey && platformKey !== "YOUTUBE") {
-    const env = require("../config/env");
-    const fs = require("fs");
-    const path = require("path");
 
-    const cookiesFile = env.COOKIES_FILE || path.join(__dirname, "..", "cookies.txt");
-    if (fs.existsSync(cookiesFile)) {
-      flags.push("--cookies", cookiesFile);
+  try {
+    const { stdout } = await execFileAsync("yt-dlp", [
+      ...flags,
+      "--dump-json",
+      "--no-download",
+      "--no-warnings",
+      "--no-playlist",
+      url,
+    ], { timeout: 45000, maxBuffer: 10 * 1024 * 1024 });
+
+    return parseYtDlpJson(stdout);
+  } catch (err) {
+    if (platformKey !== "YOUTUBE" || !isYoutubeBotBlock(err.stderr || err.message)) {
+      throw err;
     }
+    logger.warn("YouTube bot-check hit — retrying with tv/web_safari clients");
+    const { stdout } = await execFileAsync("yt-dlp", [
+      ...flags,
+      ...YOUTUBE_BOT_RETRY_ARGS,
+      "--dump-json",
+      "--no-download",
+      "--no-warnings",
+      "--no-playlist",
+      url,
+    ], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
+
+    return parseYtDlpJson(stdout);
   }
-
-  const { stdout } = await execFileAsync("yt-dlp", [
-    ...flags,
-    "--dump-json",
-    "--no-download",
-    "--no-warnings",
-    "--no-playlist",
-    url,
-  ], { timeout: 45000, maxBuffer: 10 * 1024 * 1024 });
-
-  return parseYtDlpJson(stdout);
 }
 
 async function fetchMetadata(url) {
@@ -195,10 +201,6 @@ async function fetchMetadata(url) {
   }
   if (platformKey === "VIMEO") url = toVimeoPlayerUrl(url);
   if (platformKey === "VK") url = normalizeVkUrl(url);
-  if (platformKey === "VK" && isVkAudioUrl(url)) {
-    const { getVkAudioInfo } = require("./vkAudio.service");
-    return getVkAudioInfo(url);
-  }
 
   const platformName = getPlatformName(platformKey);
 
@@ -450,12 +452,7 @@ async function fetchMetadata(url) {
     }
 
     throw new AppError(
-      "Facebook content could not be fetched without authentication.\n\n" +
-      "To download Facebook content, you need to upload browser cookies:\n" +
-      '1. Install "Get cookies.txt LOCALLY" Chrome/Firefox extension\n' +
-      "2. Log into Facebook in your browser\n" +
-      "3. Visit facebook.com, click the extension icon, export cookies\n" +
-      "4. Upload the file via the Cookies button in the downloader",
+      "This Facebook content requires a Facebook login and cannot be downloaded anonymously.",
       400
     );
   }
@@ -480,21 +477,13 @@ async function fetchMetadata(url) {
     const stderr = err.stderr || err.message || "";
     if (platformKey === "FACEBOOK") {
       throw new AppError(
-        "Facebook requires browser cookies to download videos.\n\n" +
-        '1. Install "Get cookies.txt LOCALLY" Chrome/Firefox extension\n' +
-        "2. Log into Facebook in your browser\n" +
-        "3. Visit facebook.com, click the extension icon, export cookies\n" +
-        "4. Upload the cookies.txt file via the Cookies button in the downloader",
+        "This Facebook video requires a Facebook login and cannot be downloaded anonymously.",
         400
       );
     }
     if (platformKey === "INSTAGRAM") {
       throw new AppError(
-        "Instagram requires browser cookies to download media.\n\n" +
-        '1. Install "Get cookies.txt LOCALLY" Chrome/Firefox extension\n' +
-        "2. Log into Instagram in your browser\n" +
-        "3. Visit instagram.com, click the extension icon, export cookies\n" +
-        "4. Upload the cookies.txt file via the Cookies button in the downloader",
+        "This Instagram content requires an Instagram login and cannot be downloaded anonymously.",
         400
       );
     }
@@ -514,7 +503,7 @@ async function fetchMetadata(url) {
     }
     if (stderr.includes("cookies") || stderr.includes("login") || stderr.includes("authentication") || stderr.includes("Cannot parse data") || stderr.includes("Could not copy") || stderr.includes("Please log in") || stderr.includes("login required")) {
       throw new AppError(
-        `${platformName} requires browser cookies. Install "Get cookies.txt LOCALLY" extension, export cookies, and upload via the Cookies button in the downloader.`,
+        `This ${platformName} content requires a login and cannot be downloaded anonymously.`,
         400
       );
     }
@@ -534,10 +523,10 @@ async function fetchMetadata(url) {
   const { videoFormats, audioFormats } = parseFormats(allFormats, info.duration);
 
   // Bilibili serves metadata anonymously but gates the stream URLs behind login
-  // for most videos � surface that clearly instead of an empty analysis.
+  // for most videos — surface that clearly instead of an empty analysis.
   if (platformKey === "BILIBILI" && videoFormats.length === 0) {
     throw new AppError(
-      "Bilibili requires browser cookies to serve video streams. Install \"Get cookies.txt LOCALLY\", export cookies while logged into bilibili.com, and upload them via the Cookies button in the downloader.",
+      "This Bilibili video requires a login and cannot be downloaded anonymously.",
       400
     );
   }
@@ -672,22 +661,6 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
   }
 
   const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-  // Direct download for VK audio (cookies-gated, yt-dlp has no extractor)
-  if (platformKey === "VK" && isVkAudioUrl(url)) {
-    const { getVkAudioInfo, downloadVkAudioFile } = require("./vkAudio.service");
-    const info = await getVkAudioInfo(url);
-    const fmt = info.audioFormats[0];
-    if (!fmt?._directUrl) throw new AppError("No audio stream found for this VK track", 400);
-    const outputPath = path.join(outputDir, `dl_${uid}.mp3`);
-    await downloadVkAudioFile(fmt._directUrl, outputPath);
-    return {
-      stream: fs.createReadStream(outputPath),
-      title: "download",
-      format: { container: "mp3", mimeType: "audio/mpeg" },
-      filePath: outputPath,
-    };
-  }
 
   // Direct download for Twitter (bypass yt-dlp)
   if (platformKey === "TWITTER") {

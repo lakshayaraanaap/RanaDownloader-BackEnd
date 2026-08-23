@@ -232,7 +232,7 @@ async function pinSpotlightMedia(page, rawUrl) {
 }
 
 async function getSnapchatInfo(url) {
-  const { getBrowser, loadCookiesString } = require("./browser.service");
+  const { getBrowser } = require("./browser.service");
   const browser = await getBrowser();
   const page = await browser.newPage();
 
@@ -285,15 +285,6 @@ async function getSnapchatInfo(url) {
   try {
     await page.setViewport({ width: 1920, height: 1080 });
     await page.setUserAgent(UA);
-
-    const cookies = loadCookiesString();
-    if (cookies && cookies.length > 0) {
-      try {
-        const domain = new URL(url).hostname;
-        const relevant = cookies.filter((c) => domain.includes(c.domain.replace(/^\./, "")));
-        if (relevant.length > 0) await page.setCookie(...relevant);
-      } catch {}
-    }
 
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
     try { await page.waitForNetworkIdle({ timeout: 6000, idleTime: 1200 }); } catch {}
