@@ -1,0 +1,61 @@
+require("dotenv").config();
+
+const isProduction = process.env.NODE_ENV === "production";
+
+/**
+ * Secrets must come from the environment. In production a missing or weak
+ * secret is a hard error — the server refuses to start. In development a
+ * clearly-labelled throwaway secret keeps local setup frictionless.
+ */
+function requireSecret(name) {
+  const value = process.env[name];
+  if (value && value.length >= 32) return value;
+  if (isProduction) {
+    throw new Error(
+      `${name} is missing or too weak (min 32 chars). Generate one with: node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"`
+    );
+  }
+  console.warn(`[env] ${name} not set — using an insecure development-only secret.`);
+  return "dev-only-insecure-secret-DO-NOT-USE-IN-PRODUCTION-000000000000";
+}
+
+const env = {
+  NODE_ENV: process.env.NODE_ENV || "development",
+  IS_PRODUCTION: isProduction,
+  PORT: parseInt(process.env.PORT, 10) || 5000,
+
+  MONGODB_URI:
+    process.env.MONGODB_URI || "mongodb://localhost:27017/ranadownloader",
+
+  JWT_SECRET: requireSecret("JWT_SECRET"),
+  JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || "1h",
+  JWT_REFRESH_SECRET: requireSecret("JWT_REFRESH_SECRET"),
+  JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || "7d",
+
+  SMTP_HOST: process.env.SMTP_HOST,
+  SMTP_PORT: parseInt(process.env.SMTP_PORT, 10) || 587,
+  SMTP_USER: process.env.SMTP_USER,
+  SMTP_PASS: process.env.SMTP_PASS,
+  EMAIL_FROM: process.env.EMAIL_FROM || "noreply@ranadownloader.com",
+
+  // Public frontend URL used in emails (password reset links).
+  APP_URL: process.env.APP_URL || "http://localhost:5173",
+
+  CORS_ORIGIN: process.env.CORS_ORIGIN || "http://localhost:5173,http://localhost:3000",
+
+  RATE_LIMIT_WINDOW_MS: parseInt(process.env.RATE_LIMIT_WINDOW_MS, 10) || 900000,
+  RATE_LIMIT_MAX: parseInt(process.env.RATE_LIMIT_MAX, 10) || 100,
+
+  LOG_LEVEL: process.env.LOG_LEVEL || "info",
+
+  // Set to "1"/"true" when behind a reverse proxy so req.ip reflects
+  // X-Forwarded-For and rate limiting keys on real client IPs.
+  TRUST_PROXY: /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || ""),
+
+  // Directory containing ffmpeg/ffprobe binaries. Empty = resolve from PATH.
+  FFMPEG_PATH: process.env.FFMPEG_PATH || "",
+
+  COOKIES_FILE: process.env.COOKIES_FILE || "",
+};
+
+module.exports = env;

@@ -1,0 +1,87 @@
+const net = require("net");
+const dns = require("dns").promises;
+const { AppError } = require("./errorFormatter");
+
+/**
+ * Server-Side Request Forgery (SSRF) guard.
+ *
+ * User-supplied media URLs (e.g. ?mediaUrl= on /api/download/direct) are
+ * fetched by this server. Without validation an attacker can point them at
+ * internal services, loopback admin panels, or cloud metadata endpoints.
+ * Every URL fetched server-side must pass through assertPublicHttpUrl().
+ */
+
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split(".").map(Number);
+    if (a === 0 || a === 10 || a === 127) return true; // this-network, private, loopback
+    if (a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local incl. 169.254.169.254 metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // private
+    if (a === 192 && b === 168) return true; // private
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast + reserved
+    return false;
+  }
+  const v6 = ip.toLowerCase();
+  if (v6 === "::" || v6 === "::1") return true;
+  if (v6.startsWith("fe8") || v6.startsWith("fe9") || v6.startsWith("fea") || v6.startsWith("feb")) return true; // link-local
+  if (v6.startsWith("fc") || v6.startsWith("fd")) return true; // unique local
+  if (v6.startsWith("::ffff:")) return isPrivateIp(v6.slice(7)); // IPv4-mapped
+  return false;
+}
+
+function isInternalHostname(hostname) {
+  return (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal") ||
+    hostname.endsWith(".localdomain")
+  );
+}
+
+/**
+ * Validate that a URL is a public http(s) resource. Resolves DNS and rejects
+ * when any resolved address is private/loopback/link-local. Returns the
+ * parsed URL on success; throws AppError(400) otherwise.
+ */
+async function assertPublicHttpUrl(urlString) {
+  let url;
+  try {
+    url = new URL(urlString);
+  } catch {
+    throw new AppError("Invalid media URL", 400);
+  }
+
+  if (!["http:", "https:"].includes(url.protocol)) {
+    throw new AppError("Unsupported media URL protocol", 400);
+  }
+
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isInternalHostname(host)) {
+    throw new AppError("Blocked media URL host", 400);
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) throw new AppError("Blocked media URL host", 400);
+    return url;
+  }
+
+  let records;
+  try {
+    records = await dns.lookup(host, { all: true });
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError("Could not resolve media URL host", 400);
+  }
+
+  for (const record of records) {
+    if (isPrivateIp(record.address)) {
+      throw new AppError("Blocked media URL host", 400);
+    }
+  }
+  return url;
+}
+
+module.exports = { assertPublicHttpUrl, isPrivateIp };

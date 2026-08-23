@@ -1,0 +1,26 @@
+{
+  "root": true,
+  "env": {
+    "node": true,
+    "es2022": true
+  },
+  "parserOptions": {
+    "ecmaVersion": 2022,
+    "sourceType": "script"
+  },
+  "extends": "eslint:recommended",
+  "rules": {
+    "no-empty": ["error", { "allowEmptyCatch": true }],
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }],
+    "no-console": "off",
+    "eqeqeq": ["error", "smart"],
+    "prefer-const": ["error", { "destructuring": "all" }],
+    "no-var": "error"
+  },
+  "overrides": [
+    {
+      "files": ["server/tests/**/*.js"],
+      "env": { "node": true, "mocha": false }
+    }
+  ]
+}
