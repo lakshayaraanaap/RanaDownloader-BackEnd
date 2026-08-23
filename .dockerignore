@@ -1,0 +1,9 @@
+node_modules
+npm-debug.log
+.env
+.git
+.gitignore
+server/logs
+server/uploads
+*.md
+render.yaml

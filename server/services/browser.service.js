@@ -1,5 +1,6 @@
 ﻿/* global document */
 const puppeteer = require("puppeteer");
+const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 
 let browserInstance = null;
@@ -44,6 +45,12 @@ async function getBrowser() {
     return await browserLaunchPromise;
   } catch (err) {
     browserLaunchPromise = null;
+    if (/could not find chrome|failed to launch (the )?browser|no chrome executable/i.test(err.message || "")) {
+      throw new AppError(
+        "The extraction browser is not installed on this server. The administrator needs to run: npx puppeteer browsers install chrome",
+        503
+      );
+    }
     throw err;
   }
 }

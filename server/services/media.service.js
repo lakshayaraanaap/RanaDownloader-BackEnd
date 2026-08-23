@@ -327,6 +327,57 @@ async function fetchMetadata(url) {
     return await getTikTokInfo(url);
   }
 
+  // Rumble: yt-dlp first (fast where the network allows), then a browser-based
+  // extractor — Rumble's Cloudflare wall 403s plain HTTP clients on some IPs,
+  // and only a real Chrome gets through to the embedJS player config.
+  if (platformKey === "RUMBLE") {
+    try {
+      const info = await ytDlpGetInfo(url, platformKey);
+      const parsed = parseFormats(info.formats || [], info.duration);
+      let thumbnail = info.thumbnail || null;
+      const images = [];
+      if (!thumbnail) thumbnail = await fetchRumbleThumb(url);
+      if (thumbnail) {
+        images.push({
+          itag: "thumb_0",
+          quality: "Thumbnail",
+          label: "Thumbnail",
+          ext: "jpg",
+          size: null,
+          contentLength: 0,
+          fps: null,
+          vcodec: null,
+          acodec: null,
+          abr: null,
+          audio_channels: null,
+          type: "image",
+          mediaType: "image",
+          thumbnail,
+          _directUrl: thumbnail,
+          _largeUrl: thumbnail,
+          width: null,
+          height: null,
+        });
+      }
+      return {
+        title: info.title || "Rumble video",
+        thumbnail,
+        duration: info.duration ? formatDuration(info.duration) : null,
+        author: info.uploader || null,
+        platform: "Rumble",
+        platformKey: "RUMBLE",
+        url,
+        formats: parsed.videoFormats,
+        audioFormats: parsed.audioFormats,
+        images,
+      };
+    } catch (err) {
+      logger.info(`Rumble yt-dlp failed (${(err.stderr || err.message || "").slice(0, 120)}) — falling back to browser extraction`);
+    }
+    const { getRumbleInfo } = require("./rumble.service");
+    return await getRumbleInfo(url);
+  }
+
   // Instagram: merge custom scraper (images/title) + yt-dlp (DASH video formats)
   // Instagram reels now use DASH-only streaming � the custom scraper cannot produce
   // a standalone progressive URL, so yt-dlp is the reliable source for video formats.
@@ -368,7 +419,7 @@ async function fetchMetadata(url) {
     }
 
     throw new AppError(
-      "No media found in this Instagram post. It may be private, deleted, or require authentication. Try uploading cookies via the Cookies button.",
+      "No media found in this Instagram post. It may be private, deleted, or region-blocked — Instagram requires authentication for most content.",
       400
     );
   }
@@ -396,7 +447,7 @@ async function fetchMetadata(url) {
       try {
         fbResult = await Promise.race([
           getFacebookInfo(url),
-          new Promise((_, reject) => setTimeout(() => reject(new AppError("Facebook scraping timed out (60s) � try again or upload cookies", 400)), 60000)),
+          new Promise((_, reject) => setTimeout(() => reject(new AppError("Facebook scraping timed out (60s) — try again", 400)), 60000)),
         ]);
       } catch (err) {
         logger.info(`Facebook custom scraper failed: ${err.message}`);
@@ -496,8 +547,97 @@ async function fetchMetadata(url) {
       );
     }
     if (/No video formats found/i.test(stderr) && platformKey === "VK") {
+      // Last resort: render the video_ext.php embed in a real browser and
+      // capture whatever media URLs the player requests. Works when yt-dlp's
+      // extractor gets an empty format list but the web player still plays.
+      try {
+        const { scrapeUrl } = require("./browser.service");
+        const embedUrl = url.replace(/\/video(-?\d+)_(\d+)/, "/video_ext.php?oid=$1&id=$2") + "&hd=2&autoplay=1";
+        const targets = [url, embedUrl];
+        const found = [];
+        const seenUrls = new Set();
+        let thumb = null;
+        for (const target of targets) {
+          try {
+            const media = await scrapeUrl(target, { timeout: 40000 });
+            if (!thumb) thumb = media.thumbnail || null;
+            for (const v of media.videos || []) {
+              const vUrl = typeof v === "string" ? v : v.url;
+              if (!vUrl || seenUrls.has(vUrl)) continue;
+              if (!/^https?:\/\//.test(vUrl)) continue;
+              if (/\.m3u8|\.mp4|uvk\.vk\.com|userapi\.com/i.test(vUrl)) {
+                seenUrls.add(vUrl);
+                found.push({ url: vUrl, hls: /\.m3u8/i.test(vUrl) });
+              }
+            }
+          } catch {}
+          if (found.length > 0) break;
+        }
+        if (found.length > 0) {
+          logger.info(`VK browser fallback captured ${found.length} media URL(s)`);
+          const formats = found.map((f, i) => ({
+            itag: `vk_fb_${i}`,
+            quality: f.hls ? "Best available" : "Original",
+            label: f.hls ? "Best available (HLS)" : "Original",
+            ext: "mp4",
+            size: null,
+            contentLength: 0,
+            fps: null,
+            vcodec: f.hls ? "h264" : null,
+            acodec: f.hls ? "aac" : null,
+            abr: null,
+            audio_channels: f.hls ? 2 : null,
+            type: "video+audio",
+            mediaType: "video",
+            thumbnail: null,
+            _directUrl: f.url,
+            _largeUrl: f.url,
+            _hls: f.hls,
+          }));
+          let thumbnail = thumb;
+          if (!thumbnail) {
+            try {
+              const media0 = await scrapeUrl(url, { timeout: 20000 });
+              thumbnail = media0.thumbnail || null;
+            } catch {}
+          }
+          return {
+            title: "VK video",
+            thumbnail,
+            duration: null,
+            author: null,
+            platform: "VK",
+            platformKey: "VK",
+            url,
+            _vkBrowserFallback: true,
+            formats,
+            audioFormats: [{
+              itag: "vk_audio",
+              quality: "Audio (from video)",
+              label: "Audio (from video)",
+              ext: "m4a",
+              size: null,
+              contentLength: 0,
+              fps: null,
+              vcodec: "none",
+              acodec: "aac",
+              abr: null,
+              audio_channels: 2,
+              type: "audio",
+              mediaType: "audio",
+              thumbnail,
+              _directUrl: found[0].url,
+              _largeUrl: found[0].url,
+              _hls: found[0].hls,
+            }],
+            images: [],
+          };
+        }
+      } catch (fbErr) {
+        logger.warn(`VK browser fallback failed: ${fbErr.message}`);
+      }
       throw new AppError(
-        "VK served no playable streams for this video. It may require login, be region-locked, or the site is throttling anonymous requests � try again shortly.",
+        "VK served no playable streams for this video. Many VK videos require a VK login or are region-locked outside Russia — try again later or use a different video.",
         400
       );
     }
@@ -863,6 +1003,106 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
     return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
   }
 
+  // Rumble: two metadata sources — yt-dlp (no _directUrl; downloaded via the
+  // generic flow below) or the browser extractor (_directUrl + optional
+  // _hls). Route each to its matching downloader.
+  if (platformKey === "RUMBLE") {
+    const info = await fetchMetadata(url);
+    const pool =
+      mode === "audio" ? info.audioFormats || [] :
+      mode === "image" ? info.images || [] :
+      info.formats || [];
+    const hasDirectUrls = pool.length > 0 && pool.every((f) => f._directUrl);
+    if (!hasDirectUrls && mode !== "image") {
+      // yt-dlp saw the site this time — let the generic yt-dlp flow handle it.
+    } else {
+      const { downloadRumbleMedia, downloadRumbleFile } = require("./rumble.service");
+      const { extractSnapchatAudio } = require("./snapchat.service");
+      const matchedFormat = pool.find((f) => String(f.quality).toLowerCase() === String(quality).toLowerCase()) || pool[0];
+      if (!matchedFormat?._directUrl) throw new AppError("No downloadable media found on this Rumble page", 400);
+
+      if (mode === "image") {
+        const ext = matchedFormat.ext || "jpg";
+        const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+        await downloadRumbleFile(matchedFormat._directUrl, outputPath);
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
+      }
+
+      if (mode === "audio") {
+        const sourceFormat = info.formats[0];
+        if (!sourceFormat?._directUrl) throw new AppError("No audio found in this Rumble video", 400);
+        const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
+        const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+        try {
+          await downloadRumbleMedia(sourceFormat, tmpVideo);
+          await extractSnapchatAudio(tmpVideo, outputPath);
+        } catch (err) {
+          try { fs.unlinkSync(tmpVideo); } catch {}
+          try { fs.unlinkSync(outputPath); } catch {}
+          throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
+        }
+        try { fs.unlinkSync(tmpVideo); } catch {}
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
+      }
+
+      const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+      await downloadRumbleMedia(matchedFormat, outputPath);
+      return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
+    }
+  }
+
+  // VK browser-fallback formats carry the _hls flag — yt-dlp cannot download
+  // them (it never saw the streams), so handle them with ffmpeg/HTTP here.
+  // When yt-dlp analysis worked normally, fall through to the generic flow.
+  if (platformKey === "VK") {
+    const info = await fetchMetadata(url);
+    if (!info || !info._vkBrowserFallback) {
+      // Normal yt-dlp path handles these — continue below.
+    } else {
+      const pool =
+        mode === "audio" ? info.audioFormats || [] :
+        mode === "image" ? info.images || [] :
+        info.formats || [];
+      const matched = pool.find((f) => f.quality === quality) || pool[0];
+      if (!matched?._directUrl) throw new AppError("No downloadable media found for this VK video", 400);
+
+      const { downloadRumbleHls, downloadRumbleFile } = require("./rumble.service");
+      const { extractSnapchatAudio } = require("./snapchat.service");
+
+      // Progressive MP4 → plain HTTP; HLS → ffmpeg remux
+      if (mode !== "audio" && !matched._hls) {
+        const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+        await downloadRumbleFile(matched._directUrl, outputPath);
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
+      }
+
+      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
+      try {
+        if (matched._hls) {
+          await downloadRumbleHls(matched._directUrl, tmpVideo);
+        } else {
+          await downloadRumbleFile(matched._directUrl, tmpVideo);
+        }
+      } catch (err) {
+        try { fs.unlinkSync(tmpVideo); } catch {}
+        throw err;
+      }
+      if (mode === "audio") {
+        const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+        try {
+          await extractSnapchatAudio(tmpVideo, outputPath);
+        } catch (err) {
+          try { fs.unlinkSync(tmpVideo); } catch {}
+          try { fs.unlinkSync(outputPath); } catch {}
+          throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
+        }
+        try { fs.unlinkSync(tmpVideo); } catch {}
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
+      }
+      return { stream: fs.createReadStream(tmpVideo), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: tmpVideo };
+    }
+  }
+
   // Direct download for Threads
   if (platformKey === "THREADS") {
     const { getThreadsInfo, downloadThreadsFile } = require("./threads.service");
@@ -1184,8 +1424,9 @@ const getDirectDownload = async (url, quality, mode = "video") => {
 
   const directUrl = item?._directUrl;
   // Transcode tiers (Threads Normal/Low) need server-side processing � the
-  // CDN only hosts the single original rendition.
-  if (!directUrl || item._transcodeHeight || /\.(m3u8|mpd)(\?|$)/i.test(directUrl)) return null;
+  // CDN only hosts the single original rendition. HLS playlists (Rumble etc.)
+  // also cannot be piped raw and must go through getStream/ffmpeg.
+  if (!directUrl || item._hls || item._transcodeHeight || /\.(m3u8|mpd)(\?|$)|r_file=chunklist/i.test(directUrl)) return null;
 
   // Signed CDN URLs (TikTok, Snapchat...) occasionally reject a request �
   // hand back alternate streamable URLs so the controller can retry.
@@ -1194,7 +1435,7 @@ const getDirectDownload = async (url, quality, mode = "video") => {
     const u = new URL(directUrl);
     for (const f of pool || []) {
       const alt = f?._directUrl;
-      if (!alt || alt === directUrl || /\.(m3u8|mpd)(\?|$)/i.test(alt)) continue;
+      if (!alt || alt === directUrl || f._hls || /\.(m3u8|mpd)(\?|$)|r_file=chunklist/i.test(alt)) continue;
       let same;
       try { same = new URL(alt).host === u.host; } catch { same = false; }
       if (same) alternates.push(alt);

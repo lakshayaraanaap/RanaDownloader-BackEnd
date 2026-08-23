@@ -324,8 +324,9 @@ async function getThreadsInfo(url) {
       ...(i > 0 ? { _transcodeHeight: tier.targetPx } : {}),
     });
   });
-  // Fill any remaining tiers via transcode of the original rendition
-  for (let i = videos.length; i < TIER_PLAN.length; i++) {
+  // Fill any remaining tiers via transcode of the original rendition.
+  // Image-only posts have no video source — skip entirely.
+  for (let i = videos.length; videos.length > 0 && i < TIER_PLAN.length; i++) {
     const tier = TIER_PLAN[i];
     const px = Math.min(tier.targetPx, nativePx || tier.targetPx);
     videoFormats.push({

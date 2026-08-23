@@ -13,6 +13,19 @@ const startServer = async () => {
       );
     });
 
+    // A second instance started while this port is held would otherwise die
+    // through the generic uncaughtException handler with no useful hint.
+    server.on("error", (err) => {
+      if (err.code === "EADDRINUSE") {
+        logger.error(
+          `Port ${env.PORT} is already in use — stop the other instance first (Get-Process node / netstat -ano | findstr :${env.PORT}).`
+        );
+      } else {
+        logger.error(`Server error: ${err.message}`);
+      }
+      process.exit(1);
+    });
+
     server.timeout = 600000;
     server.keepAliveTimeout = 65000;
 
