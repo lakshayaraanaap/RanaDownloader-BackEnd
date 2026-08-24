@@ -1,8 +1,12 @@
-﻿const { execFile } = require("child_process");
+﻿const fs = require("fs");
+const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { AppError } = require("../utils/errorFormatter");
 const { isValidUrl, detectPlatform, getPlatformName } = require("../utils/urlValidator");
 const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
+const { ssrfText, ssrfToFile } = require("../utils/safeHttp");
+const { limits } = require("../config/limits");
+const { assertMediaDurationWithinLimit, assertAnalyzedDurationWithinLimit } = require("../utils/mediaGuards");
 const { formatDuration, parseFormats } = require("../utils/mediaFormat");
 const { ffmpegBin } = require("../utils/ffmpegPath");
 const { DOWNLOAD_STATUS } = require("../config/constants");
@@ -22,17 +26,37 @@ const BASE_FLAGS = [
 ];
 
 // Forcing yt-dlp onto the Node JS runtime makes VK's extractor return zero
-// formats � its player challenge only solves under the default runtime.
+// formats — its player challenge only solves under the default runtime.
+// Datacenter deployments (Render) get bot-gated by YouTube/Instagram/VK;
+// a logged-in cookies.txt (YTDLP_COOKIES_FILE) and optional proxy resolve it.
+let warnedCookiesMissing = false;
+function authFlags() {
+  const env = require("../config/env");
+  const out = [];
+  if (env.YTDLP_COOKIES_FILE) {
+    if (fs.existsSync(env.YTDLP_COOKIES_FILE)) {
+      out.push("--cookies", env.YTDLP_COOKIES_FILE);
+    } else if (!warnedCookiesMissing) {
+      warnedCookiesMissing = true;
+      logger.warn(`YTDLP_COOKIES_FILE is set but the file does not exist: ${env.YTDLP_COOKIES_FILE}`);
+    }
+  }
+  if (env.YTDLP_PROXY) out.push("--proxy", env.YTDLP_PROXY);
+  return out;
+}
+
 function baseFlagsFor(platformKey) {
+  const flags = [];
   if (platformKey === "VK") {
-    const out = [];
     for (let i = 0; i < BASE_FLAGS.length; i++) {
       if (BASE_FLAGS[i] === "--js-runtimes") { i++; continue; }
-      out.push(BASE_FLAGS[i]);
+      flags.push(BASE_FLAGS[i]);
     }
-    return out;
+  } else {
+    flags.push(...BASE_FLAGS);
   }
-  return BASE_FLAGS;
+  flags.push(...authFlags());
+  return flags;
 }
 
 function getDlFlags(url, platformKey) {
@@ -106,53 +130,32 @@ function parseYtDlpJson(stdout) {
 
 // yt-dlp's extractor returns no thumbnails for rumble.com/shorts/ pages.
 // Fall back to scraping the poster image from the page's og:image tag.
-function fetchRumbleThumb(pageUrl) {
-  const getHtml = (target, redirects) =>
-    new Promise((resolve) => {
-      try {
-        const u = new URL(target);
-        const mod = u.protocol === "https:" ? require("https") : require("http");
-        const req = mod.get(
-          {
-            hostname: u.hostname,
-            path: u.pathname + u.search,
-            headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-              Accept: "text/html,application/xhtml+xml",
-            },
-          },
-          (res) => {
-            if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects < 3) {
-              res.resume();
-              return resolve(getHtml(new URL(res.headers.location, target).href, redirects + 1));
-            }
-            let d = "";
-            res.on("data", (c) => (d += c));
-            res.on("end", () => resolve(d));
-          }
-        );
-        req.setTimeout(8000, () => req.destroy());
-        req.on("error", () => resolve(""));
-      } catch {
-        resolve("");
-      }
+async function fetchRumbleThumb(pageUrl) {
+  let html = "";
+  try {
+    html = await ssrfText(pageUrl, {
+      timeout: 8000,
+      headers: { Accept: "text/html,application/xhtml+xml" },
     });
-
-  return getHtml(pageUrl, 0).then((html) => {
-    if (!html) return null;
+  } catch {
+    return null;
+  }
+  if (!html) return null;
     // Rumble renders meta tags without quoting attribute values
     // (content=https://�), so the value class must allow unquoted forms.
     const m =
       html.match(/<meta[^>]+(?:property|name)=["']?og:image["']?[^>]+content=["']?([^"'\s>]+)["']?/i) ||
       html.match(/<meta[^>]+content=["']?([^"'\s>]+)["']?[^>]+(?:property|name)=["']?og:image["']?/i);
     return m ? m[1].replace(/&amp;/g, "&") : null;
-  });
 }
 
 // YouTube answers datacenter IPs (Render/Vercel/AWS) with a "confirm you're
-// not a bot" gate. The tv/web_safari player clients usually bypass it, so a
-// failed anonymous attempt is retried once with those clients forced.
-const YOUTUBE_BOT_RETRY_ARGS = ["--extractor-args", "youtube:player_client=tv,web_safari"];
+// not a bot" gate. Anonymous attempts are retried with progressively wider
+// player-client sets before surfacing the error to the user.
+const YOUTUBE_BOT_RETRY_LADDER = [
+  ["--extractor-args", "youtube:player_client=tv,web_safari"],
+  ["--extractor-args", "youtube:player_client=tv_simply,mweb,web_embedded"],
+];
 
 function isYoutubeBotBlock(stderr) {
   return /Sign in to confirm you.re not a bot|bot verification/i.test(String(stderr));
@@ -176,18 +179,25 @@ async function ytDlpGetInfo(url, platformKey) {
     if (platformKey !== "YOUTUBE" || !isYoutubeBotBlock(err.stderr || err.message)) {
       throw err;
     }
-    logger.warn("YouTube bot-check hit — retrying with tv/web_safari clients");
-    const { stdout } = await execFileAsync("yt-dlp", [
-      ...flags,
-      ...YOUTUBE_BOT_RETRY_ARGS,
-      "--dump-json",
-      "--no-download",
-      "--no-warnings",
-      "--no-playlist",
-      url,
-    ], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
-
-    return parseYtDlpJson(stdout);
+    for (let i = 0; i < YOUTUBE_BOT_RETRY_LADDER.length; i++) {
+      logger.warn(`YouTube bot-check hit — retrying with ${YOUTUBE_BOT_RETRY_LADDER[i][1]}`);
+      try {
+        const { stdout } = await execFileAsync("yt-dlp", [
+          ...flags,
+          ...YOUTUBE_BOT_RETRY_LADDER[i],
+          "--dump-json",
+          "--no-download",
+          "--no-warnings",
+          "--no-playlist",
+          url,
+        ], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
+        return parseYtDlpJson(stdout);
+      } catch (retryErr) {
+        if (i === YOUTUBE_BOT_RETRY_LADDER.length - 1 || !isYoutubeBotBlock(retryErr.stderr || retryErr.message)) {
+          throw retryErr;
+        }
+      }
+    }
   }
 }
 
@@ -749,11 +759,18 @@ const analyzeUrl = async (userId, url) => {
 
   const metadata = await fetchMetadata(url);
 
+  // Reject over-long media before any download work is started.
+  assertAnalyzedDurationWithinLimit(metadata.duration);
+
   const analysisResult = {
     ...metadata,
     status: DOWNLOAD_STATUS.ANALYZED,
     note: "Respect platform terms of service and copyright laws.",
   };
+
+  // Session cookies scraped by platform services are strictly for internal
+  // re-fetching during downloads and must never reach API consumers.
+  delete analysisResult._cookies;
 
   let historyId = null;
   if (userId) {
@@ -771,7 +788,7 @@ const analyzeUrl = async (userId, url) => {
   return { analysis: analysisResult, historyId };
 };
 
-const getStream = async (url, quality, mode = "video", extra = {}) => {
+const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
   if (!isValidUrl(url)) {
     throw new AppError("Invalid URL provided", 400);
   }
@@ -939,8 +956,15 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
 
     // Pre-verified media URL from the analyze step � download EXACTLY the video
     // the user clicked (no re-scrape, so no risk of picking a different snap).
+    // Client-supplied cookies must never contain control characters: they end
+    // up in HTTP/ffmpeg header contexts where CRLF would inject new headers.
     const directMediaUrl = extra.mediaUrl;
-    const directCookies = extra.cookies;
+    const directCookies = extra.cookies
+      ? Array.from(String(extra.cookies))
+          .filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127)
+          .join("")
+          .slice(0, 4096) || undefined
+      : undefined;
 
     if (mode === "video" && directMediaUrl) {
       const { downloadSnapchatHls, removeSnapchatLogo } = require("./snapchat.service");
@@ -1247,37 +1271,17 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
     const ext = matchedImage.ext || "jpg";
     const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
     const fileUrl = matchedImage._directUrl;
-    await new Promise((resolve, reject) => {
-      const doReq = (reqUrl) => {
-        const u = new URL(reqUrl);
-        const mod = reqUrl.startsWith("https") ? require("https") : require("http");
-        mod.get({
-          hostname: u.hostname,
-          path: u.pathname + u.search,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            ...(u.hostname.includes("fbcdn.net") ? { Referer: "https://www.facebook.com/" } : {}),
-          },
-        }, (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            res.resume();
-            const loc = res.headers.location.startsWith("http")
-              ? res.headers.location
-              : new URL(res.headers.location, reqUrl).href;
-            return doReq(loc);
-          }
-          if (res.statusCode !== 200) {
-            try { fs.unlinkSync(outputPath); } catch {}
-            return reject(new AppError(`Image download failed (HTTP ${res.statusCode})`, 500));
-          }
-          const file = fs.createWriteStream(outputPath);
-          res.pipe(file);
-          file.on("finish", () => { file.end(); resolve(); });
-          file.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-        }).on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-      };
-      doReq(fileUrl);
-    });
+    try {
+      let referer = {};
+      try {
+        if (new URL(fileUrl).hostname.includes("fbcdn.net")) {
+          referer = { Referer: "https://www.facebook.com/" };
+        }
+      } catch {}
+      await ssrfToFile(fileUrl, outputPath, { headers: referer });
+    } catch (err) {
+      throw err instanceof AppError ? err : new AppError(`Image download failed: ${err.message}`, err.statusCode || 500);
+    }
     return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
   }
 
@@ -1318,6 +1322,8 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
     "--no-playlist",
     "--no-warnings",
     "--no-check-certificates",
+    // Abort rather than filling the (ephemeral) disk on multi-hour videos.
+    "--max-filesize", "3g",
     "--socket-timeout", "30",
     url,
   ];
@@ -1329,6 +1335,21 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
   } catch (err) {
     logger.error(`yt-dlp failed: ${err.stderr || err.message}`);
 
+    // Datacenter-IP bot gate — retry with the wide player-client set before
+    // falling through to the generic "best" fallback.
+    if (platformKey === "YOUTUBE" && isYoutubeBotBlock(err.stderr || err.message)) {
+      logger.warn("YouTube bot-check hit during download — retrying with alternate clients");
+      try {
+        await execFileAsync("yt-dlp", [
+          ...dlArgs.slice(0, -1),
+          ...YOUTUBE_BOT_RETRY_LADDER[0],
+          url,
+        ], { timeout: 300000 });
+      } catch (botErr) {
+        logger.error(`yt-dlp bot-retry failed: ${botErr.stderr || botErr.message}`);
+      }
+    }
+
     const fallbackArgs = [
       ...getDlFlags(url, platformKey),
       "-f", "best",
@@ -1337,6 +1358,7 @@ const getStream = async (url, quality, mode = "video", extra = {}) => {
       "--no-playlist",
       "--no-warnings",
       "--no-check-certificates",
+      "--max-filesize", "3g",
       "--socket-timeout", "30",
       url,
     ];
@@ -1453,6 +1475,24 @@ const getDirectDownload = async (url, quality, mode = "video") => {
     "video/mp4";
 
   return { url: directUrl, alternates, referer: REFERERS[platformKey] || null, title, ext, mimeType, platformKey };
+};
+
+// Public entry point: enforces the global size + duration caps on whatever
+// media file the platform-specific paths produced.
+const getStream = async (url, quality, mode, extra) => {
+  const result = await getStreamInternal(url, quality, mode, extra);
+  if (result.filePath) {
+    let stat = null;
+    try { stat = fs.statSync(result.filePath); } catch {}
+    if (stat && stat.size > limits.maxDownloadBytes) {
+      try { fs.unlinkSync(result.filePath); } catch {}
+      throw new AppError("Media exceeds the maximum allowed download size", 413);
+    }
+    if (mode !== "image") {
+      await assertMediaDurationWithinLimit(result.filePath);
+    }
+  }
+  return result;
 };
 
 module.exports = { analyzeUrl, getStream, getDirectDownload };

@@ -1,9 +1,7 @@
 ﻿/* global document */
-const https = require("https");
-const http = require("http");
-const fs = require("fs");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const { ssrfToFile } = require("../utils/safeHttp");
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -126,6 +124,8 @@ function formatDuration(seconds) {
 }
 
 async function scrapeThreadsPage(url) {
+  const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
+  await assertPublicHttpUrl(url); // validate before launching any browser work
   const { getBrowser } = require("./browser.service");
   const browser = await getBrowser();
 
@@ -436,38 +436,14 @@ async function getThreadsInfo(url) {
 }
 
 async function downloadThreadsFile(fileUrl, outputPath) {
-  return new Promise((resolve, reject) => {
-    const doRequest = (reqUrl, redirects = 0) => {
-      if (redirects > 10) return reject(new AppError("Too many redirects", 500));
-      const u = new URL(reqUrl);
-      const mod = u.protocol === "https:" ? https : http;
-      mod.get({
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        headers: {
-          "User-Agent": UA,
-          Referer: "https://www.threads.com/",
-          Accept: "*/*",
-        },
-      }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          const loc = res.headers.location.startsWith("http")
-            ? res.headers.location
-            : new URL(res.headers.location, reqUrl).href;
-          return doRequest(loc, redirects + 1);
-        }
-        if (res.statusCode !== 200) {
-          try { fs.unlinkSync(outputPath); } catch {}
-          return reject(new AppError(`Failed to download Threads media (HTTP ${res.statusCode})`, 500));
-        }
-        const file = fs.createWriteStream(outputPath);
-        res.pipe(file);
-        file.on("finish", () => { file.end(); resolve(); });
-        file.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-      }).on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-    };
-    doRequest(fileUrl);
+  // Streams via ssrfToFile with SSRF validation on every redirect hop.
+  await ssrfToFile(fileUrl, outputPath, {
+    headers: {
+      "User-Agent": UA,
+      Referer: "https://www.threads.com/",
+      Accept: "*/*",
+    },
+    timeout: 60000,
   });
 }
 

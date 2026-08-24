@@ -1,63 +1,48 @@
-const https = require("https");
-const http = require("http");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const env = require("../config/env");
+const { ssrfBuffer, ssrfHead, ssrfPost, ssrfToFile } = require("../utils/safeHttp");
 
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-function httpGet(url, opts = {}) {
-  const mod = url.startsWith("https") ? https : http;
-  return new Promise((resolve, reject) => {
-    try {
-      const u = new URL(url);
-      mod.get({
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        headers: {
-          "User-Agent": UA,
-          Accept: opts.accept || "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-          "Accept-Encoding": "identity",
-          ...opts.headers,
-        },
-      }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          const loc = res.headers.location.startsWith("http")
-            ? res.headers.location
-            : new URL(res.headers.location, url).href;
-          return resolve(httpGet(loc, opts));
-        }
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf-8"), headers: res.headers }));
-      }).on("error", reject);
-    } catch (e) { reject(e); }
-  });
+// Datacenter IPs are login-walled by Meta far more aggressively than
+// residential ones; a logged-in sessionid (INSTAGRAM_COOKIE) restores access.
+function igCookieHeader() {
+  return env.INSTAGRAM_COOKIE ? { Cookie: `sessionid=${env.INSTAGRAM_COOKIE}` } : {};
 }
 
-function httpPost(url, postData, headers = {}) {
-  const u = new URL(url);
-  return new Promise((resolve, reject) => {
-    const req = https.request({
-      hostname: u.hostname,
-      path: u.pathname + u.search,
-      method: "POST",
+async function httpGet(url, opts = {}) {
+  const { status, body, headers } = await ssrfBuffer(url, {
+    headers: {
+      Accept: opts.accept || "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Accept-Encoding": "identity",
+      ...opts.headers,
+    },
+  });
+  return { status, body: body.toString("utf-8"), headers };
+}
+
+async function httpPost(url, postData, headers = {}) {
+  const { status, body, headers: resHeaders } = await ssrfPost(
+    url,
+    Buffer.isBuffer(postData) ? postData : String(postData),
+    {
+      json: false,
       headers: {
-        "User-Agent": UA,
         "Content-Type": "application/x-www-form-urlencoded",
-        "Content-Length": Buffer.byteLength(postData),
+        ...igCookieIfInstagram(url),
         ...headers,
       },
-    }, (res) => {
-      const chunks = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf-8"), headers: res.headers }));
-    });
-    req.on("error", reject);
-    req.write(postData);
-    req.end();
-  });
+    }
+  );
+  return { status, body: body.toString("utf-8"), headers: resHeaders };
+}
+
+function igCookieIfInstagram(url) {
+  try {
+    return new URL(url).hostname.includes("instagram.com") ? igCookieHeader() : {};
+  } catch {
+    return {};
+  }
 }
 
 function parseShortcode(url) {
@@ -95,37 +80,17 @@ function isDownloadableVideoUrl(u) {
   return true;
 }
 
-function httpHead(url) {
-  const mod = url.startsWith("https") ? https : http;
-  return new Promise((resolve) => {
-    try {
-      const u = new URL(url);
-      const req = mod.request({
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        method: "HEAD",
-        headers: {
-          "User-Agent": UA,
-          Accept: "*/*",
-        },
-      }, (res) => {
-        res.resume();
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          const loc = res.headers.location.startsWith("http")
-            ? res.headers.location
-            : new URL(res.headers.location, url).href;
-          return resolve(httpHead(loc));
-        }
-        const contentLength = parseInt(res.headers["content-length"] || "0", 10) || 0;
-        resolve({ status: res.statusCode, contentLength, contentType: res.headers["content-type"] || "" });
-      });
-      req.on("error", () => resolve({ status: 0, contentLength: 0, contentType: "" }));
-      req.setTimeout(10000, () => { req.destroy(); resolve({ status: 0, contentLength: 0, contentType: "" }); });
-      req.end();
-    } catch {
-      resolve({ status: 0, contentLength: 0, contentType: "" });
-    }
-  });
+async function httpHead(url) {
+  try {
+    const probe = await ssrfHead(url, { timeout: 10000 });
+    return {
+      status: probe.status,
+      contentLength: probe.contentLength || 0,
+      contentType: probe.contentType || "",
+    };
+  } catch {
+    return { status: 0, contentLength: 0, contentType: "" };
+  }
 }
 
 async function probeVideoUrls(urls) {
@@ -471,7 +436,12 @@ async function getInstagramInfo(url) {
     try {
       const { scrapeUrl } = require("./browser.service");
       logger.info(`Instagram: trying Puppeteer for ${url.substring(0, 80)}...`);
-      const media = await scrapeUrl(url, { timeout: 30000 });
+      const media = await scrapeUrl(url, {
+        timeout: 30000,
+        ...(env.INSTAGRAM_COOKIE ? {
+          cookies: [{ name: "sessionid", value: env.INSTAGRAM_COOKIE, domain: ".instagram.com" }],
+        } : {}),
+      });
       if (media && (media.images.length > 0 || media.videos.length > 0)) {
         // Fragment URLs (DASH segments) are not standalone playable videos — filter them out
         const isFragment = (u) => /\/o\d+\/v\/t\d+\/f\d+\//.test(u) || /\.m4s/.test(u) || /\.mp4\?.*segs=/.test(u) || /segm|frag/.test(u);
@@ -678,50 +648,17 @@ async function getInstagramInfo(url) {
 }
 
 async function downloadInstagramFile(fileUrl, outputPath) {
-  const fs = require("fs");
-  return new Promise((resolve, reject) => {
-    const doRequest = (reqUrl) => {
-      try {
-        const u = new URL(reqUrl);
-        const mod = u.protocol === "https:" ? https : http;
-        mod.get({
-          hostname: u.hostname,
-          path: u.pathname + u.search,
-          headers: {
-            "User-Agent": UA,
-            Referer: "https://www.instagram.com/",
-            Accept: "*/*",
-          },
-        }, (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            res.resume();
-            const loc = res.headers.location.startsWith("http")
-              ? res.headers.location
-              : new URL(res.headers.location, reqUrl).href;
-            return doRequest(loc);
-          }
-          if (res.statusCode !== 200) {
-            try { fs.unlinkSync(outputPath); } catch {}
-            return reject(new AppError(`Failed to download Instagram media (HTTP ${res.statusCode})`, 500));
-          }
-          const file = fs.createWriteStream(outputPath);
-          res.pipe(file);
-          file.on("finish", () => { file.end(); resolve(); });
-          file.on("error", (err) => {
-            try { fs.unlinkSync(outputPath); } catch {}
-            reject(err);
-          });
-        }).on("error", (err) => {
-          try { fs.unlinkSync(outputPath); } catch {}
-          reject(err);
-        });
-      } catch (e) {
-        try { fs.unlinkSync(outputPath); } catch {}
-        reject(e);
-      }
-    };
-    doRequest(fileUrl);
-  });
+  try {
+    await ssrfToFile(fileUrl, outputPath, {
+      headers: {
+        Referer: "https://www.instagram.com/",
+        Accept: "*/*",
+        ...igCookieIfInstagram(fileUrl),
+      },
+    });
+  } catch (err) {
+    throw err instanceof AppError ? err : new AppError(`Failed to download Instagram media: ${err.message}`, 500);
+  }
 }
 
 module.exports = { getInstagramInfo, downloadInstagramFile, parseShortcode };

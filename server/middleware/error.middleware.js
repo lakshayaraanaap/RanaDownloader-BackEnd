@@ -1,6 +1,7 @@
 const logger = require("../utils/logger");
 const { formatError } = require("../utils/errorFormatter");
 const env = require("../config/env");
+const { redactUrl } = require("../utils/redact");
 
 /**
  * Global error handler middleware.
@@ -8,12 +9,22 @@ const env = require("../config/env");
 const errorHandler = (err, req, res, _next) => {
   let error = { ...err };
   error.message = err.message;
+  // http-errors (body-parser etc.) keep statusCode/status on the function
+  // prototype as non-enumerable props, so the spread above drops them.
+  if (!error.statusCode && err.statusCode) error.statusCode = err.statusCode;
+  if (!error.statusCode && err.status) error.statusCode = err.status;
+
+  // PayloadTooLargeError and friends expose a type like "entity.too.large"
+  if (err.type === "entity.too.large") {
+    error.statusCode = 413;
+    error.message = "Request body exceeds the maximum allowed size";
+  }
 
   if (env.NODE_ENV !== "test") {
     logger.error(err.message, {
       requestId: req.id,
       stack: err.stack,
-      url: req.originalUrl,
+      url: redactUrl(req.originalUrl),
       method: req.method,
       ip: req.ip,
     });

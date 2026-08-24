@@ -1,6 +1,7 @@
 module.exports = {
   ROLES: {
     USER: "user",
+    ADMIN: "admin",
   },
 
   DOWNLOAD_STATUS: {

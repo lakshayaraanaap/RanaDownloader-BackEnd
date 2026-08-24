@@ -17,10 +17,12 @@ const generalLimiter = rateLimit({
 
 /**
  * Strict rate limiter for auth routes.
+ * The max is env-overridable so test suites (and self-hosted deployments
+ * behind proxies that share one IP) can raise it without code changes.
  */
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 15,
+  max: Number.parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 15,
   message: {
     success: false,
     message: "Too many authentication attempts, please try again after 15 minutes.",
@@ -58,4 +60,25 @@ const downloadLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-module.exports = { generalLimiter, authLimiter, analyzeLimiter, downloadLimiter };
+/**
+ * Limiter for the public contact form — blocks mail/DB flooding.
+ * The max is env-overridable for test suites.
+ */
+const contactLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: Number.parseInt(process.env.CONTACT_RATE_LIMIT_MAX, 10) || 5,
+  message: {
+    success: false,
+    message: "Too many messages sent. Please try again later.",
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+module.exports = {
+  generalLimiter,
+  authLimiter,
+  analyzeLimiter,
+  downloadLimiter,
+  contactLimiter,
+};

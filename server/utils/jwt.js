@@ -11,21 +11,26 @@ const hashToken = (token) =>
   crypto.createHash("sha256").update(String(token)).digest("hex");
 
 /**
- * Generate an access token.
+ * Generate an access token. `tokenVersion` is embedded as the `ver` claim so
+ * the auth middleware can reject tokens issued before a revocation event.
  */
-const generateAccessToken = (userId, role) => {
-  return jwt.sign({ id: userId, role }, env.JWT_SECRET, {
+const generateAccessToken = (userId, role, tokenVersion = 0) => {
+  return jwt.sign({ id: userId, role, ver: tokenVersion }, env.JWT_SECRET, {
     expiresIn: env.JWT_EXPIRES_IN,
   });
 };
 
 /**
- * Generate a refresh token.
+ * Generate a refresh token. A random `jti` guarantees every issued token is
+ * unique even within the same second, so rotation is always observable and a
+ * replayed token can never match the newly stored hash.
  */
-const generateRefreshToken = (userId) => {
-  return jwt.sign({ id: userId }, env.JWT_REFRESH_SECRET, {
-    expiresIn: env.JWT_REFRESH_EXPIRES_IN,
-  });
+const generateRefreshToken = (userId, tokenVersion = 0) => {
+  return jwt.sign(
+    { id: userId, ver: tokenVersion, jti: crypto.randomBytes(16).toString("hex") },
+    env.JWT_REFRESH_SECRET,
+    { expiresIn: env.JWT_REFRESH_EXPIRES_IN }
+  );
 };
 
 /**

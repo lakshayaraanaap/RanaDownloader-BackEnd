@@ -6,9 +6,31 @@ const logger = require("../utils/logger");
 let browserInstance = null;
 let browserLaunchPromise = null;
 
+// Chrome leaks memory slowly across page open/close cycles — on a long-running
+// server the singleton is recycled once it ages out or serves enough scrapes,
+// but only while no scrape has a page open.
+const BROWSER_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+const BROWSER_MAX_USES = 200;
+let browserLaunchedAt = 0;
+let browserUses = 0;
+
 async function getBrowser() {
   if (browserInstance && browserInstance.connected) {
-    return browserInstance;
+    const needsRecycle =
+      Date.now() - browserLaunchedAt > BROWSER_MAX_AGE_MS ||
+      ++browserUses > BROWSER_MAX_USES;
+    if (!needsRecycle) return browserInstance;
+
+    let activePages = -1;
+    try { activePages = (await browserInstance.pages()).length; } catch {}
+    if (activePages === 0) {
+      logger.info("Recycling headless browser (age/usage threshold reached)");
+      try { await browserInstance.close(); } catch {}
+      browserInstance = null;
+      browserLaunchPromise = null;
+      return getBrowser();
+    }
+    return browserInstance; // busy — defer recycling to a later call
   }
 
   if (browserLaunchPromise) {
@@ -34,9 +56,14 @@ async function getBrowser() {
     browser.on("disconnected", () => {
       logger.warn("Headless browser disconnected");
       browserInstance = null;
+      browserLaunchPromise = null;
+      browserLaunchedAt = 0;
+      browserUses = 0;
     });
 
     browserInstance = browser;
+    browserLaunchedAt = Date.now();
+    browserUses = 0;
     logger.info("Headless browser launched successfully");
     return browser;
   })();
@@ -66,6 +93,10 @@ async function closeBrowser() {
 async function scrapeUrl(url, opts = {}) {
   const timeout = opts.timeout || 30000;
   const waitFor = opts.waitFor || "domcontentloaded";
+
+  // Never point the shared browser at internal/loopback targets.
+  const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
+  await assertPublicHttpUrl(url);
 
   const browser = await getBrowser();
   const page = await browser.newPage();
@@ -124,6 +155,12 @@ async function scrapeUrl(url, opts = {}) {
     await page.setUserAgent(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     );
+
+    // Optional authenticated session (e.g. Instagram sessionid from a real
+    // login) — set before navigation so the first request already carries it.
+    if (Array.isArray(opts.cookies) && opts.cookies.length > 0) {
+      try { await page.setCookie(...opts.cookies); } catch {}
+    }
 
     await page.goto(url, { waitUntil: waitFor, timeout });
 

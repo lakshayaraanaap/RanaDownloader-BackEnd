@@ -38,6 +38,13 @@ const userSchema = new mongoose.Schema(
       type: String,
       select: false,
     },
+    // Incremented to revoke every previously issued token (access + refresh)
+    // for this account — e.g. on password change/reset or "log out everywhere".
+    tokenVersion: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
     passwordResetToken: {
       type: String,
       select: false,
@@ -69,6 +76,7 @@ userSchema.methods.toJSON = function () {
   const obj = this.toObject();
   delete obj.password;
   delete obj.refreshToken;
+  delete obj.tokenVersion;
   delete obj.passwordResetToken;
   delete obj.passwordResetExpires;
   delete obj.__v;

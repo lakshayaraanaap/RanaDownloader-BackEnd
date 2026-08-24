@@ -1,11 +1,36 @@
+const fs = require("fs");
+const path = require("path");
 const app = require("./app");
 const env = require("./config/env");
 const connectDB = require("./config/db");
 const logger = require("./utils/logger");
 
+// Janitor: finished downloads are deleted the moment streaming ends, but a
+// crash or abandoned request can orphan a tmp file — sweep them every 15 min.
+function startTmpJanitor() {
+  setInterval(() => {
+    const dir = path.join(__dirname, "uploads");
+    let files;
+    try {
+      files = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const f of files) {
+      if (!/^dl_/.test(f)) continue;
+      const p = path.join(dir, f);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      } catch {}
+    }
+  }, 15 * 60 * 1000).unref();
+}
+
 const startServer = async () => {
   try {
     await connectDB();
+    startTmpJanitor();
 
     const server = app.listen(env.PORT, () => {
       logger.info(

@@ -1,11 +1,11 @@
 ﻿/* global document */
-const https = require("https");
-const http = require("http");
 const fs = require("fs");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const { ssrfToFile, ssrfHead, assertHlsManifestSafe } = require("../utils/safeHttp");
+const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
 
 const execFileAsync = promisify(execFile);
 
@@ -232,6 +232,8 @@ async function pinSpotlightMedia(page, rawUrl) {
 }
 
 async function getSnapchatInfo(url) {
+  // Validate the user-supplied URL before any browser/network work.
+  await assertPublicHttpUrl(url);
   const { getBrowser } = require("./browser.service");
   const browser = await getBrowser();
   const page = await browser.newPage();
@@ -436,28 +438,20 @@ async function getSnapchatInfo(url) {
   // response event, so pattern-based classification can be wrong (e.g. a JPEG
   // poster labelled "256p MP4"). Probe any media URL whose content-type was
   // not observed and re-classify it by the actual Content-Type header.
-  const probeContentType = (u) => new Promise((resolve) => {
+  const probeContentType = async (u) => {
     try {
-      const parsed = new URL(u);
-      const mod = parsed.protocol === "https:" ? https : http;
-      const req = mod.get({
-        hostname: parsed.hostname,
-        path: parsed.pathname + parsed.search,
+      const probe = await ssrfHead(u, {
+        timeout: 10000,
         headers: {
-          Range: "bytes=0-1",
-          "User-Agent": UA,
           Referer: "https://www.snapchat.com/",
           ...(sessionCookies ? { Cookie: sessionCookies } : {}),
         },
-      }, (res) => {
-        const ct = (res.headers["content-type"] || "").toLowerCase();
-        res.destroy();
-        resolve(ct);
       });
-      req.on("error", () => resolve(""));
-      req.setTimeout(10000, () => { req.destroy(); resolve(""); });
-    } catch { resolve(""); }
-  });
+      return String(probe.contentType || "").toLowerCase();
+    } catch {
+      return "";
+    }
+  };
   const entries = [...mediaByUrl.values()];
   await Promise.all(entries.map(async (m) => {
     let ct = (m.contentType || "").toLowerCase();
@@ -679,53 +673,41 @@ async function getSnapchatInfo(url) {
   };
 }
 
-function downloadSnapchatFile(fileUrl, outputPath, cookies) {
-  return new Promise((resolve, reject) => {
-    const doRequest = (reqUrl) => {
-      try {
-        const u = new URL(reqUrl);
-        const mod = u.protocol === "https:" ? https : http;
-        const req = mod.get({
-          hostname: u.hostname,
-          path: u.pathname + u.search,
-          headers: {
-            "User-Agent": UA,
-            Referer: "https://www.snapchat.com/",
-            Accept: "*/*",
-            ...(cookies ? { Cookie: cookies } : {}),
-          },
-        }, (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            res.resume();
-            const loc = res.headers.location.startsWith("http")
-              ? res.headers.location
-              : new URL(res.headers.location, reqUrl).href;
-            return doRequest(loc);
-          }
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            try { fs.unlinkSync(outputPath); } catch {}
-            return reject(new AppError(`Failed to download Snapchat media (HTTP ${res.statusCode})`, 500));
-          }
-          const file = fs.createWriteStream(outputPath);
-          res.pipe(file);
-          file.on("finish", () => file.close(resolve));
-          file.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-        });
-        req.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-        req.setTimeout(30000, () => { req.destroy(); try { fs.unlinkSync(outputPath); } catch {} reject(new Error("Snapchat download timeout")); });
-      } catch (e) {
-        try { fs.unlinkSync(outputPath); } catch {}
-        reject(e);
-      }
-    };
-    doRequest(fileUrl);
+async function downloadSnapchatFile(fileUrl, outputPath, cookies) {
+  // Streams via ssrfToFile; every redirect hop is SSRF-validated.
+  await ssrfToFile(fileUrl, outputPath, {
+    headers: {
+      "User-Agent": UA,
+      Referer: "https://www.snapchat.com/",
+      Accept: "*/*",
+      ...(cookies ? { Cookie: cookies } : {}),
+    },
+    timeout: 30000,
   });
 }
 
+// ffmpeg's -headers option treats \r\n as a header separator, so any raw
+// cookie string must be stripped of control characters before being embedded.
+function sanitizeCookieHeader(cookies) {
+  if (!cookies) return null;
+  const cleaned = Array.from(String(cookies))
+    .filter((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127)
+    .join("")
+    .slice(0, 4096);
+  return cleaned || null;
+}
+
 async function downloadSnapchatHls(hlsUrl, outputPath, cookies) {
+  // Validate the manifest and every segment/key URI it references before
+  // ffmpeg fetches anything itself.
+  await assertHlsManifestSafe(hlsUrl, {
+    timeout: 30000,
+    headers: cookies ? { Cookie: sanitizeCookieHeader(cookies) } : {},
+  });
   const ffmpeg = ffmpegBin("ffmpeg");
   const args = ["-y", "-user_agent", UA, "-i", hlsUrl, "-c", "copy", "-bsf:a", "aac_adtstoasc", outputPath];
-  if (cookies) args.splice(1, 0, "-headers", `Cookie: ${cookies}\r\nReferer: https://www.snapchat.com/\r\n`);
+  const safeCookies = sanitizeCookieHeader(cookies);
+  if (safeCookies) args.splice(1, 0, "-headers", `Cookie: ${safeCookies}\r\nReferer: https://www.snapchat.com/\r\n`);
   try {
     await execFileAsync(ffmpeg, args, { timeout: 120000 });
   } catch (err) {

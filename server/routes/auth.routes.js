@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const authController = require("../controllers/auth.controller");
-const authenticate = require("../middleware/auth.middleware");
+const { authenticate } = require("../middleware/auth.middleware");
 const validate = require("../middleware/validate.middleware");
 const authValidator = require("../validators/auth.validator");
 const { authLimiter } = require("../middleware/rateLimiter.middleware");
@@ -23,7 +23,15 @@ router.post(
 router.post("/logout", authenticate, authController.logout);
 
 router.post(
+  "/logout-all",
+  authLimiter,
+  authenticate,
+  authController.logoutAll
+);
+
+router.post(
   "/refresh",
+  authLimiter,
   validate(authValidator.refresh),
   authController.refresh
 );
@@ -37,6 +45,7 @@ router.post(
 
 router.post(
   "/reset-password",
+  authLimiter,
   validate(authValidator.resetPassword),
   authController.resetPassword
 );

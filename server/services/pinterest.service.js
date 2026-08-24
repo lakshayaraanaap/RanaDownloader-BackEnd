@@ -1,35 +1,22 @@
-const https = require("https");
 const { AppError } = require("../utils/errorFormatter");
+const { ssrfBuffer, ssrfToFile, ssrfPost } = require("../utils/safeHttp");
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-function httpGet(url) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    https.get({ hostname: u.hostname, path: u.pathname + u.search, headers: { "User-Agent": UA, Accept: "text/html" } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        const loc = res.headers.location.startsWith("http") ? res.headers.location : new URL(res.headers.location, url).href;
-        return httpGet(loc).then(resolve).catch(reject);
-      }
-      let d = ""; res.on("data", (c) => (d += c));
-      res.on("end", () => resolve({ status: res.statusCode, body: d, headers: res.headers }));
-    }).on("error", reject);
+async function httpGet(url) {
+  const { status, body, headers } = await ssrfBuffer(url, {
+    headers: { Accept: "text/html" },
   });
+  return { status, body: body.toString("utf8"), headers };
 }
 
-function httpPost(url, postData, headers) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const req = https.request({
-      hostname: u.hostname, path: u.pathname + u.search, method: "POST",
-      headers: { "User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": Buffer.byteLength(postData), ...headers },
-    }, (res) => {
-      let d = ""; res.on("data", (c) => (d += c));
-      res.on("end", () => resolve({ status: res.statusCode, body: d }));
-    });
-    req.on("error", reject); req.write(postData); req.end();
-  });
+async function httpPost(url, postData, headers) {
+  const { status, body } = await ssrfPost(
+    url,
+    Buffer.isBuffer(postData) ? postData : String(postData),
+    { headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers } }
+  );
+  return { status, body: body.toString("utf8") };
 }
 
 function parseCookies(headers) {
@@ -148,27 +135,10 @@ async function getPinInfo(url) {
 }
 
 async function downloadPinterestFile(fileUrl, outputPath) {
-  const fs = require("fs");
-  return new Promise((resolve, reject) => {
-    const u = new URL(fileUrl);
-    https.get({
-      hostname: u.hostname, path: u.pathname + u.search,
-      headers: { "User-Agent": UA, Referer: "https://www.pinterest.com/" },
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        const loc = res.headers.location.startsWith("http") ? res.headers.location : new URL(res.headers.location, fileUrl).href;
-        return downloadPinterestFile(loc, outputPath).then(resolve).catch(reject);
-      }
-      if (res.statusCode !== 200) {
-        try { fs.unlinkSync(outputPath); } catch {}
-        return reject(new AppError(`Failed to download image (HTTP ${res.statusCode})`, 500));
-      }
-      const file = fs.createWriteStream(outputPath);
-      res.pipe(file);
-      file.on("finish", () => { file.end(); resolve(); });
-      file.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-    }).on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
+  // Streams via ssrfToFile with SSRF validation on every redirect hop.
+  await ssrfToFile(fileUrl, outputPath, {
+    headers: { "User-Agent": UA, Referer: "https://www.pinterest.com/" },
+    timeout: 30000,
   });
 }
 

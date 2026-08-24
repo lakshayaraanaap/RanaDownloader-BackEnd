@@ -21,3 +21,14 @@ services:
         sync: false
       - key: APP_URL
         sync: false
+      # Anti-bot workarounds (set in Render dashboard after deploy):
+      #   1. Upload cookies.txt (Netscape format, from a logged-in browser via
+      #      the "Get cookies.txt LOCALLY" extension) as a Secret File, then:
+      # - key: YTDLP_COOKIES_FILE
+      #   value: /etc/secrets/cookies.txt
+      #   2. Paste your Instagram "sessionid" cookie value to unblock IG:
+      # - key: INSTAGRAM_COOKIE
+      #   sync: false
+      #   3. Optional residential proxy for stubborn bot-gates:
+      # - key: YTDLP_PROXY
+      #   sync: false

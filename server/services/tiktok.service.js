@@ -2,10 +2,9 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const { ssrfBuffer } = require("../utils/safeHttp");
 
 const execFileAsync = promisify(execFile);
-
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 // TikTok blocks this network entirely (ISP-level), so metadata is fetched via
 // the public tikwm.com API which also resolves region-locked CDN links.
@@ -20,25 +19,25 @@ async function apiGet(url) {
     if (attempt > 0) {
       await new Promise((r) => setTimeout(r, attempt * 1500));
     }
-    let res;
+    let j;
     try {
-      res = await fetch(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
-        headers: { "User-Agent": UA, Accept: "application/json" },
-        signal: AbortSignal.timeout(25000),
+      const res = await ssrfBuffer(`https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`, {
+        timeout: 25000,
+        headers: { Accept: "application/json" },
       });
+      if (res.status < 200 || res.status >= 300) {
+        // 403/5xx usually means the datacenter IP got blocked — retry briefly,
+        // then fall back to yt-dlp instead of giving up.
+        lastError = new AppError(`TikTok service returned HTTP ${res.status}`, res.status >= 500 ? 502 : 503);
+        logger.warn(`TikTok: tikwm HTTP ${res.status}, attempt ${attempt + 1}/3`);
+        continue;
+      }
+      j = JSON.parse(res.body.toString("utf8"));
     } catch (e) {
       lastError = new AppError("TikTok helper service is unreachable from this server.", 502);
       logger.warn(`TikTok: tikwm fetch failed (${e.message}), attempt ${attempt + 1}/3`);
       continue;
     }
-    if (!res.ok) {
-      // 403/5xx usually means the datacenter IP got blocked — retry briefly,
-      // then fall back to yt-dlp instead of giving up.
-      lastError = new AppError(`TikTok service returned HTTP ${res.status}`, res.status >= 500 ? 502 : 503);
-      logger.warn(`TikTok: tikwm HTTP ${res.status}, attempt ${attempt + 1}/3`);
-      continue;
-    }
-    const j = await res.json();
     if (j.code === 0 && j.data) {
       return j.data;
     }

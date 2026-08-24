@@ -1,33 +1,13 @@
-const https = require("https");
-const http_module = require("http");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const { ssrfBuffer, ssrfToFile } = require("../utils/safeHttp");
 
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-function httpGet(url, opts = {}) {
-  const mod = url.startsWith("https") ? https : http_module;
-  return new Promise((resolve, reject) => {
-    try {
-      const u = new URL(url);
-      mod.get({
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", ...opts.headers },
-      }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          const loc = res.headers.location.startsWith("http")
-            ? res.headers.location
-            : new URL(res.headers.location, url).href;
-          return resolve(httpGet(loc, opts));
-        }
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf-8"), finalUrl: url, headers: res.headers }));
-      }).on("error", reject);
-    } catch (e) { reject(e); }
+async function httpGet(url, opts = {}) {
+  const { status, body, finalUrl } = await ssrfBuffer(url, {
+    timeout: opts.timeout,
+    headers: { Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", ...opts.headers },
   });
+  return { status, body: body.toString("utf-8"), finalUrl: finalUrl || url, headers: {} };
 }
 
 async function resolveShortUrl(url) {
@@ -224,36 +204,17 @@ async function getLinkedInInfo(url) {
 }
 
 async function downloadLinkedInFile(fileUrl, outputPath) {
-  const fs = require("fs");
-  return new Promise((resolve, reject) => {
-    const doDownload = (dlUrl, redirects = 0) => {
-      if (redirects > 5) return reject(new AppError("Too many redirects", 500));
-      const mod = dlUrl.startsWith("https") ? https : http_module;
-      const u = new URL(dlUrl);
-      mod.get({
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        headers: { "User-Agent": UA, Referer: "https://www.linkedin.com/" },
-      }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          const loc = res.headers.location.startsWith("http")
-            ? res.headers.location
-            : new URL(res.headers.location, dlUrl).href;
-          return doDownload(loc, redirects + 1);
-        }
-        if (res.statusCode !== 200) {
-          try { fs.unlinkSync(outputPath); } catch {}
-          return reject(new AppError(`Failed to download LinkedIn content (HTTP ${res.statusCode})`, 500));
-        }
-        const file = fs.createWriteStream(outputPath);
-        res.pipe(file);
-        file.on("finish", () => { file.end(); resolve(); });
-        file.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-      }).on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-    };
-    doDownload(fileUrl);
-  });
+  try {
+    await ssrfToFile(fileUrl, outputPath, {
+      headers: { Referer: "https://www.linkedin.com/" },
+    });
+  } catch (err) {
+    if (err instanceof AppError && err.message.includes("HTTP")) throw err;
+    throw new AppError(
+      `Failed to download LinkedIn content${err.statusCode ? ` (HTTP ${err.statusCode})` : ""}`,
+      err.statusCode || 500
+    );
+  }
 }
 
 module.exports = { getLinkedInInfo, downloadLinkedInFile };

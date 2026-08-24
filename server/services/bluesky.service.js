@@ -1,8 +1,8 @@
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const { ssrfBuffer, ssrfHead } = require("../utils/safeHttp");
 
 const PUBLIC_API = "https://public.api.bsky.app";
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 // https://bsky.app/profile/<handle-or-did>/post/<rkey>
 function parsePostUrl(url) {
@@ -13,14 +13,19 @@ function parsePostUrl(url) {
 
 async function getJson(endpoint, params) {
   const qs = new URLSearchParams(params).toString();
-  const res = await fetch(`${PUBLIC_API}${endpoint}?${qs}`, {
-    headers: { "User-Agent": UA, Accept: "application/json" },
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!res.ok) {
-    throw new AppError(`Bluesky API returned HTTP ${res.status}`, res.status === 400 ? 400 : 502);
+  try {
+    const res = await ssrfBuffer(`${PUBLIC_API}${endpoint}?${qs}`, {
+      timeout: 25000,
+      headers: { Accept: "application/json" },
+    });
+    if (res.status < 200 || res.status >= 300) {
+      throw new AppError(`Bluesky API returned HTTP ${res.status}`, res.status === 400 ? 400 : 502);
+    }
+    return JSON.parse(res.body.toString("utf8"));
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(`Bluesky API request failed: ${err.message}`, 502);
   }
-  return res.json();
 }
 
 // The profile segment of bsky.app URLs is a handle; AT-URIs want a DID.
@@ -49,8 +54,8 @@ function unwrapEmbed(embed) {
 // probe Content-Type once so the offered extension matches the bytes.
 async function probeExt(url) {
   try {
-    const res = await fetch(url, { method: "HEAD", headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10000) });
-    const ct = (res.headers.get("content-type") || "").split(";")[0].trim();
+    const probe = await ssrfHead(url, { timeout: 10000 });
+    const ct = String(probe.contentType || "").split(";")[0].trim();
     if (ct === "image/png") return "png";
     if (ct === "image/webp") return "webp";
     if (ct === "image/gif") return "gif";

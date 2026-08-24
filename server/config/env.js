@@ -54,6 +54,17 @@ const env = {
 
   // Directory containing ffmpeg/ffprobe binaries. Empty = resolve from PATH.
   FFMPEG_PATH: process.env.FFMPEG_PATH || "",
+
+  // Anti-bot workarounds for datacenter deployments (Render/Railway/etc.).
+  // YTDLP_COOKIES_FILE: Netscape-format cookies.txt exported from a logged-in
+  //   browser (Render Secret File: /etc/secrets/cookies.txt). Passed to every
+  //   yt-dlp call when the file exists.
+  // INSTAGRAM_COOKIE: just the "sessionid" value from an logged-in IG session —
+  //   injected into Instagram HTTP requests and Puppeteer pages.
+  // YTDLP_PROXY: optional "http://user:pass@host:port" routed through --proxy.
+  YTDLP_COOKIES_FILE: process.env.YTDLP_COOKIES_FILE || "",
+  INSTAGRAM_COOKIE: process.env.INSTAGRAM_COOKIE || "",
+  YTDLP_PROXY: process.env.YTDLP_PROXY || "",
 };
 
 module.exports = env;

@@ -20,9 +20,12 @@ const register = async ({ name, email, password }) => {
 
   // role is never taken from the request — accounts always start as "user"
   const user = await User.create({ name, email, password });
+  // Fresh accounts start at tokenVersion 0 — no explicit select needed, but
+  // normalize undefined just in case of legacy documents.
+  user.tokenVersion = user.tokenVersion || 0;
 
-  const accessToken = generateAccessToken(user._id, user.role);
-  const refreshToken = generateRefreshToken(user._id);
+  const accessToken = generateAccessToken(user._id, user.role, user.tokenVersion);
+  const refreshToken = generateRefreshToken(user._id, user.tokenVersion);
 
   user.refreshToken = hashToken(refreshToken);
   await user.save({ validateModifiedOnly: true });
@@ -36,7 +39,9 @@ const register = async ({ name, email, password }) => {
  * Login a user.
  */
 const login = async ({ email, password }) => {
-  const user = await User.findOne({ email }).select("+password");
+  // tokenVersion (select:false) must be loaded so issued tokens carry the
+  // correct `ver` claim — otherwise a post-revocation login locks the user out.
+  const user = await User.findOne({ email }).select("+password +tokenVersion");
   if (!user) {
     throw new AppError("Invalid email or password", 401);
   }
@@ -46,8 +51,8 @@ const login = async ({ email, password }) => {
     throw new AppError("Invalid email or password", 401);
   }
 
-  const accessToken = generateAccessToken(user._id, user.role);
-  const refreshToken = generateRefreshToken(user._id);
+  const accessToken = generateAccessToken(user._id, user.role, user.tokenVersion);
+  const refreshToken = generateRefreshToken(user._id, user.tokenVersion);
 
   user.refreshToken = hashToken(refreshToken);
   await user.save({ validateModifiedOnly: true });
@@ -59,22 +64,35 @@ const login = async ({ email, password }) => {
  * Logout a user by clearing their refresh token.
  */
 const logout = async (userId) => {
-  await User.findByIdAndUpdate(userId, { refreshToken: null });
+  const user = await User.findById(userId).select("+tokenVersion");
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+
+  user.refreshToken = null;
+  // Logout revokes the current session.
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
+  await user.save({ validateModifiedOnly: true });
 };
 
 /**
  * Refresh access token using a valid refresh token.
+ * The token's `ver` claim must match the user's current tokenVersion —
+ * a mismatch means the session (and every other one) was revoked.
  */
 const refreshTokens = async (refreshToken) => {
   const decoded = verifyRefreshToken(refreshToken);
-  const user = await User.findById(decoded.id).select("+refreshToken");
+  const user = await User.findById(decoded.id).select("+refreshToken +tokenVersion");
 
   if (!user || user.refreshToken !== hashToken(refreshToken)) {
     throw new AppError("Invalid refresh token", 401);
   }
+  if ((decoded.ver ?? 0) !== (user.tokenVersion || 0)) {
+    throw new AppError("Session has been revoked. Please log in again.", 401);
+  }
 
-  const newAccessToken = generateAccessToken(user._id, user.role);
-  const newRefreshToken = generateRefreshToken(user._id);
+  const newAccessToken = generateAccessToken(user._id, user.role, user.tokenVersion);
+  const newRefreshToken = generateRefreshToken(user._id, user.tokenVersion);
 
   user.refreshToken = hashToken(newRefreshToken);
   await user.save({ validateModifiedOnly: true });
@@ -115,7 +133,7 @@ const resetPassword = async (token, newPassword) => {
   const user = await User.findOne({
     passwordResetToken: hashedToken,
     passwordResetExpires: { $gt: Date.now() },
-  }).select("+passwordResetToken +passwordResetExpires");
+  }).select("+passwordResetToken +passwordResetExpires +tokenVersion");
 
   if (!user) {
     throw new AppError("Invalid or expired reset token", 400);
@@ -125,10 +143,12 @@ const resetPassword = async (token, newPassword) => {
   user.passwordResetToken = undefined;
   user.passwordResetExpires = undefined;
   user.refreshToken = undefined;
+  // Password reset revokes every previously issued session.
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
   await user.save();
 
-  const accessToken = generateAccessToken(user._id, user.role);
-  const refreshToken = generateRefreshToken(user._id);
+  const accessToken = generateAccessToken(user._id, user.role, user.tokenVersion);
+  const refreshToken = generateRefreshToken(user._id, user.tokenVersion);
 
   user.refreshToken = hashToken(refreshToken);
   await user.save({ validateModifiedOnly: true });

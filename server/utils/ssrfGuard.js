@@ -63,8 +63,12 @@ async function assertPublicHttpUrl(urlString) {
     throw new AppError("Blocked media URL host", 400);
   }
 
+  const allowLoopback = allowTestLoopback();
+
   if (net.isIP(host)) {
-    if (isPrivateIp(host)) throw new AppError("Blocked media URL host", 400);
+    if (isPrivateIp(host) && !(allowLoopback && isLoopbackIp(host))) {
+      throw new AppError("Blocked media URL host", 400);
+    }
     return url;
   }
 
@@ -77,11 +81,28 @@ async function assertPublicHttpUrl(urlString) {
   }
 
   for (const record of records) {
-    if (isPrivateIp(record.address)) {
+    if (isPrivateIp(record.address) && !(allowLoopback && isLoopbackIp(record.address))) {
       throw new AppError("Blocked media URL host", 400);
     }
   }
   return url;
+}
+
+/**
+ * Test-only escape hatch: when NODE_ENV === "test" and
+ * SSRF_ALLOW_LOOPBACK=1, literal loopback addresses are permitted so unit
+ * tests can exercise the HTTP client against local fixture servers.
+ * Read lazily so tests can toggle it per-test via process.env.
+ */
+function allowTestLoopback() {
+  return (
+    process.env.NODE_ENV === "test" &&
+    /^(1|true|yes)$/i.test(process.env.SSRF_ALLOW_LOOPBACK || "")
+  );
+}
+
+function isLoopbackIp(ip) {
+  return ip === "127.0.0.1" || ip === "::1";
 }
 
 module.exports = { assertPublicHttpUrl, isPrivateIp };

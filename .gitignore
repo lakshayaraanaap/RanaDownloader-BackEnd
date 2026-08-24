@@ -5,3 +5,4 @@ server/uploads/*
 !server/uploads/.gitkeep
 .DS_Store
 coverage/
+.aider*

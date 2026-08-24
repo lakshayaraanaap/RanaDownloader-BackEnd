@@ -50,6 +50,19 @@ const logout = async (req, res, next) => {
 };
 
 /**
+ * POST /api/auth/logout-all
+ * Revokes every issued session for the account.
+ */
+const logoutAll = async (req, res, next) => {
+  try {
+    await userService.revokeAllSessions(req.user._id);
+    return sendSuccess(res, { message: "All sessions have been revoked" });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * POST /api/auth/refresh
  */
 const refresh = async (req, res, next) => {
@@ -115,6 +128,7 @@ module.exports = {
   register,
   login,
   logout,
+  logoutAll,
   refresh,
   forgotPassword,
   resetPassword,

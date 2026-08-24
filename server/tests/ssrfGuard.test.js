@@ -56,8 +56,29 @@ describe("assertPublicHttpUrl", () => {
   });
 
   test("rejects literal private IP hosts", async () => {
-    await assert.rejects(() => assertPublicHttpUrl("http://169.254.169.254/latest/meta-data/"), /Blocked media URL host/);
-    await assert.rejects(() => assertPublicHttpUrl("http://192.168.1.50/router"), /Blocked media URL host/);
-    await assert.rejects(() => assertPublicHttpUrl("http://[::1]:8080/"), /Blocked media URL host/);
+    const priorHatch = process.env.SSRF_ALLOW_LOOPBACK;
+    delete process.env.SSRF_ALLOW_LOOPBACK;
+    try {
+      await assert.rejects(() => assertPublicHttpUrl("http://169.254.169.254/latest/meta-data/"), /Blocked media URL host/);
+      await assert.rejects(() => assertPublicHttpUrl("http://192.168.1.50/router"), /Blocked media URL host/);
+      await assert.rejects(() => assertPublicHttpUrl("http://[::1]:8080/"), /Blocked media URL host/);
+      await assert.rejects(() => assertPublicHttpUrl("http://127.0.0.1:5000/admin"), /Blocked media URL host/);
+      await assert.rejects(() => assertPublicHttpUrl("http://localhost:9/x"), /Blocked media URL host/, "hostname block holds regardless of hatch");
+    } finally {
+      if (priorHatch !== undefined) process.env.SSRF_ALLOW_LOOPBACK = priorHatch;
+    }
+  });
+
+  test("test-only loopback hatch permits literal loopback IPs exclusively", async () => {
+    process.env.NODE_ENV = "test";
+    process.env.SSRF_ALLOW_LOOPBACK = "1";
+    try {
+      await assertPublicHttpUrl("http://127.0.0.1:1/fixture");
+      await assertPublicHttpUrl("http://[::1]:8080/fixture");
+      await assert.rejects(() => assertPublicHttpUrl("http://10.0.0.5/x"), /Blocked media URL host/, "private ranges stay blocked");
+      await assert.rejects(() => assertPublicHttpUrl("http://169.254.169.254/"), /Blocked media URL host/, "metadata IP stays blocked");
+    } finally {
+      delete process.env.SSRF_ALLOW_LOOPBACK;
+    }
   });
 });

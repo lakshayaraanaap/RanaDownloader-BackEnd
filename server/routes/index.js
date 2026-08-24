@@ -4,6 +4,7 @@ const mediaController = require("../controllers/media.controller");
 const validate = require("../middleware/validate.middleware");
 const mediaValidator = require("../validators/media.validator");
 const { analyzeLimiter } = require("../middleware/rateLimiter.middleware");
+const { optionalAuthenticate } = require("../middleware/auth.middleware");
 
 const authRoutes = require("./auth.routes");
 const userRoutes = require("./user.routes");
@@ -18,6 +19,7 @@ router.use("/download", downloadRoutes);
 router.post(
   "/analyze",
   analyzeLimiter,
+  optionalAuthenticate,
   validate(mediaValidator.analyze),
   mediaController.analyze
 );

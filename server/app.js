@@ -52,7 +52,9 @@ app.use(
       if (!origin || allowedOrigins.includes(origin) || (env.NODE_ENV !== "production" && isLoopbackOrigin(origin))) {
         callback(null, true);
       } else {
-        callback(new Error("Not allowed by CORS"));
+        const err = new Error("Origin not allowed by CORS");
+        err.statusCode = 403;
+        callback(err);
       }
     },
     credentials: true,
@@ -81,13 +83,18 @@ app.use(requestLogger);
 // Rate limiting
 app.use(generalLimiter);
 
-// Health check endpoint
+// Health check endpoint (liveness only — no dependency checks)
 app.get("/health", (req, res) => {
   res.status(200).json({
     success: true,
     message: "RanaDownloader API is running",
   });
 });
+
+// Readiness probe: verifies MongoDB connectivity and required media
+// dependencies (yt-dlp, ffmpeg, ffprobe, bundled Chromium).
+const { readinessHandler } = require("./controllers/health.controller");
+app.get("/ready", readinessHandler);
 
 // API routes
 app.use("/api", routes);

@@ -1,32 +1,15 @@
-const https = require("https");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const { ssrfToFile, ssrfBuffer } = require("../utils/safeHttp");
 
-function fetchUrl(url, opts = {}) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const mod = u.protocol === "https:" ? https : require("http");
-    mod.get({
-      hostname: u.hostname,
-      path: u.pathname + u.search,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Accept: opts.accept || "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        ...opts.headers,
-      },
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        const loc = res.headers.location.startsWith("http")
-          ? res.headers.location
-          : new URL(res.headers.location, url).href;
-        return resolve(fetchUrl(loc, opts));
-      }
-      let d = "";
-      res.on("data", (c) => (d += c));
-      res.on("end", () => resolve({ status: res.statusCode, body: d, headers: res.headers }));
-    }).on("error", reject);
+async function fetchUrl(url, opts = {}) {
+  const { status, body } = await ssrfBuffer(url, {
+    headers: {
+      Accept: opts.accept || "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      ...opts.headers,
+    },
   });
+  return { status, body: body.toString("utf8"), headers: {} };
 }
 
 function parseTweetUrl(url) {
@@ -429,44 +412,14 @@ async function getTwitterInfo(url) {
 }
 
 async function downloadTwitterFile(fileUrl, outputPath) {
-  const fs = require("fs");
-  return new Promise((resolve, reject) => {
-    const u = new URL(fileUrl);
-    const mod = u.protocol === "https:" ? https : require("http");
-    const file = fs.createWriteStream(outputPath);
-
-    mod.get({
-      hostname: u.hostname,
-      path: u.pathname + u.search,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        Referer: "https://x.com/",
-      },
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        const loc = res.headers.location.startsWith("http")
-          ? res.headers.location
-          : new URL(res.headers.location, fileUrl).href;
-        return downloadTwitterFile(loc, outputPath).then(resolve).catch(reject);
-      }
-      if (res.statusCode !== 200) {
-        file.close();
-        try { fs.unlinkSync(outputPath); } catch {}
-        return reject(new AppError(`Failed to download (HTTP ${res.statusCode})`, 500));
-      }
-      res.on("data", (chunk) => file.write(chunk));
-      res.on("end", () => { file.end(); resolve(); });
-      res.on("error", (err) => {
-        file.close();
-        try { fs.unlinkSync(outputPath); } catch {}
-        reject(err);
-      });
-    }).on("error", (err) => {
-      file.close();
-      try { fs.unlinkSync(outputPath); } catch {}
-      reject(err);
-    });
+  // Streams via ssrfToFile: every redirect hop is SSRF-validated and write
+  // errors are contained instead of crashing the process.
+  await ssrfToFile(fileUrl, outputPath, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Referer: "https://x.com/",
+    },
+    timeout: 60000,
   });
 }
 

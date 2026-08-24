@@ -1,9 +1,6 @@
-﻿const https = require("https");
-const http = require("http");
-const { AppError } = require("../utils/errorFormatter");
+﻿const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
-
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const { ssrfText, ssrfHead } = require("../utils/safeHttp");
 
 function decodeHtmlEntities(str) {
   if (!str) return str;
@@ -174,27 +171,13 @@ function extractAllMedia(html) {
 }
 
 // HEAD request to get content-length for quality estimation
-function probeFileSize(url) {
-  return new Promise((resolve) => {
-    try {
-      const u = new URL(url);
-      const mod = u.protocol === "https:" ? https : http;
-      const req = mod.request({
-        method: "HEAD",
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        headers: { "User-Agent": UA },
-        timeout: 5000,
-      }, (res) => {
-        res.resume();
-        const cl = parseInt(res.headers["content-length"]) || 0;
-        resolve(cl);
-      });
-      req.on("error", () => resolve(0));
-      req.on("timeout", () => { req.destroy(); resolve(0); });
-      req.end();
-    } catch { resolve(0); }
-  });
+async function probeFileSize(url) {
+  try {
+    const probe = await ssrfHead(url, { timeout: 5000 });
+    return probe.contentLength || 0;
+  } catch {
+    return 0;
+  }
 }
 
 async function scrapeWithPuppeteer(url) {
@@ -211,42 +194,23 @@ async function scrapeWithPuppeteer(url) {
 }
 
 async function scrapeWithHttp(url) {
-  const mod = url.startsWith("https") ? https : http;
-
-  const urls = [
+  const tryUrls = [
     `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(url)}`,
     `https://www.facebook.com/plugins/post.php?href=${encodeURIComponent(url)}`,
     url.replace(/\/\/(www\.)?facebook\.com/, "//m.facebook.com"),
     url,
   ];
 
-  for (const tryUrl of urls) {
+  for (const tryUrl of tryUrls) {
     try {
-      const result = await new Promise((resolve, reject) => {
-        const u = new URL(tryUrl);
-        const req = mod.get({
-          hostname: u.hostname,
-          path: u.pathname + u.search,
-          headers: {
-            "User-Agent": UA,
-            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "identity",
-          },
-        }, (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            res.resume();
-            const loc = res.headers.location.startsWith("http")
-              ? res.headers.location
-              : new URL(res.headers.location, tryUrl).href;
-            return resolve(scrapeWithHttp(loc));
-          }
-          const chunks = [];
-          res.on("data", (c) => chunks.push(c));
-          res.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
-        });
-        req.on("error", reject);
-        req.setTimeout(10000, () => { req.destroy(); reject(new Error("timeout")); });
+      const result = await ssrfText(tryUrl, {
+        timeout: 10000,
+        maxBytes: 8 * 1024 * 1024,
+        headers: {
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
+          "Accept-Encoding": "identity",
+        },
       });
 
       if (result && result.length > 500) {

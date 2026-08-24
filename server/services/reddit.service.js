@@ -1,6 +1,4 @@
 ﻿/* global document, window */
-const https = require("https");
-const http_module = require("http");
 const fs = require("fs");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
@@ -12,29 +10,14 @@ const execFileAsync = promisify(execFile);
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const { ffmpegBin } = require("../utils/ffmpegPath");
+const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
+const { ssrfBuffer, ssrfToFile, ssrfResolveUrl, assertHlsManifestSafe } = require("../utils/safeHttp");
 
 function httpGet(url) {
-  const mod = url.startsWith("https") ? https : http_module;
-  return new Promise((resolve, reject) => {
-    try {
-      const u = new URL(url);
-      mod.get({
-        hostname: u.hostname,
-        path: u.pathname + u.search,
-        headers: { "User-Agent": UA, Referer: "https://www.reddit.com/", Accept: "*/*" },
-      }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          res.resume();
-          const loc = res.headers.location.startsWith("http")
-            ? res.headers.location
-            : new URL(res.headers.location, url).href;
-          return resolve(httpGet(loc));
-        }
-        const chunks = [];
-        res.on("data", (c) => chunks.push(c));
-        res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks), headers: res.headers, finalUrl: url }));
-      }).on("error", reject);
-    } catch (e) { reject(e); }
+  // ssrfBuffer validates the initial URL and every redirect hop.
+  return ssrfBuffer(url, {
+    headers: { "User-Agent": UA, Referer: "https://www.reddit.com/", Accept: "*/*" },
+    timeout: 30000,
   });
 }
 
@@ -52,38 +35,19 @@ function extractPostId(url) {
 }
 
 // Resolve share/short links (reddit.com/r/sub/s/TOKEN, v.redd.it, gallery)
-// to the real post URL by following redirect hops.
-function resolveRedirects(url, maxHops = 5) {
-  return new Promise((resolve) => {
-    let current = url;
-    let hop = 0;
-    const next = () => {
-      if (hop++ >= maxHops || extractPostId(current)) return resolve(current);
-      try {
-        const u = new URL(current);
-        const mod = u.protocol === "https:" ? https : http_module;
-        const req = mod.request(
-          { hostname: u.hostname, path: u.pathname + u.search, method: "GET", headers: { "User-Agent": UA, Accept: "text/html,*/*" } },
-          (res) => {
-            res.resume();
-            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-              current = res.headers.location.startsWith("http")
-                ? res.headers.location
-                : new URL(res.headers.location, current).href;
-              return next();
-            }
-            resolve(current);
-          }
-        );
-        req.on("error", () => resolve(current));
-        req.setTimeout(10000, () => { req.destroy(); resolve(current); });
-        req.end();
-      } catch {
-        resolve(current);
-      }
-    };
-    next();
-  });
+// to the real post URL. ssrfResolveUrl follows every redirect hop through
+// the SSRF-guarded client.
+async function resolveRedirects(url, maxHops = 5) {
+  try {
+    const finalUrl = await ssrfResolveUrl(url, {
+      timeout: 10000,
+      maxRedirects: maxHops,
+      headers: { Accept: "text/html,*/*" },
+    });
+    return finalUrl || url;
+  } catch {
+    return url;
+  }
 }
 
 function decodeHtmlEntities(str) {
@@ -168,6 +132,8 @@ async function getRedditInfo(url) {
 
   logger.info(`Reddit: fetching post ${postId}`);
 
+  // Validate the navigation target before launching any browser work.
+  await assertPublicHttpUrl(url);
   const { getBrowser } = require("./browser.service");
   const browser = await getBrowser();
   const page = await browser.newPage();
@@ -486,8 +452,13 @@ async function getRedditInfo(url) {
 async function downloadRedditVideo(videoUrl, audioUrl, outputPath) {
   if (!videoUrl) throw new AppError("No video URL provided for Reddit download", 500);
 
-  // HLS muxed stream (audio+video) → ffmpeg
+  // HLS muxed stream (audio+video) → ffmpeg. The manifest and every segment
+  // URI are validated through the SSRF guard before ffmpeg fetches anything.
   if (videoUrl.includes(".m3u8")) {
+    await assertHlsManifestSafe(videoUrl, {
+      timeout: 30000,
+      headers: { Referer: "https://www.reddit.com/" },
+    });
     const ffmpeg = ffmpegBin("ffmpeg");
     try {
       await execFileAsync(ffmpeg, ["-y", "-user_agent", UA, "-i", videoUrl, "-c", "copy", "-bsf:a", "aac_adtstoasc", outputPath], { timeout: 120000 });
@@ -498,25 +469,33 @@ async function downloadRedditVideo(videoUrl, audioUrl, outputPath) {
     }
   }
 
-  // Direct muxed MP4 (audio included) — no merge needed
+  // Direct muxed MP4 (audio included) — no merge needed. Stream to disk
+  // instead of buffering the whole video in memory.
   if (!audioUrl) {
-    const videoRes = await httpGet(videoUrl);
-    if (videoRes.status !== 200) throw new AppError(`Failed to download Reddit video (HTTP ${videoRes.status})`, 500);
-    fs.writeFileSync(outputPath, videoRes.body);
+    await ssrfToFile(videoUrl, outputPath, {
+      headers: { "User-Agent": UA, Referer: "https://www.reddit.com/", Accept: "*/*" },
+      timeout: 60000,
+    });
     return;
   }
 
-  // Separate video + audio → merge with ffmpeg
-  const videoRes = await httpGet(videoUrl);
-  if (videoRes.status !== 200) throw new AppError(`Failed to download Reddit video (HTTP ${videoRes.status})`, 500);
-  const audioRes = await httpGet(audioUrl);
-  if (audioRes.status !== 200) throw new AppError(`Failed to download Reddit audio (HTTP ${audioRes.status})`, 500);
+  // Separate video + audio → merge with ffmpeg. Stream both to disk.
+  const videoTmp = outputPath + ".video.dl";
+  const audioTmp = outputPath + ".audio.dl";
+  await ssrfToFile(videoUrl, videoTmp, {
+    headers: { "User-Agent": UA, Referer: "https://www.reddit.com/", Accept: "*/*" },
+    timeout: 60000,
+  });
+  await ssrfToFile(audioUrl, audioTmp, {
+    headers: { "User-Agent": UA, Referer: "https://www.reddit.com/", Accept: "*/*" },
+    timeout: 60000,
+  });
 
   const videoPath = outputPath + ".video.mp4";
   const audioPath = outputPath + ".audio.m4a";
 
-  fs.writeFileSync(videoPath, videoRes.body);
-  fs.writeFileSync(audioPath, audioRes.body);
+  fs.renameSync(videoTmp, videoPath);
+  fs.renameSync(audioTmp, audioPath);
 
   const ffmpeg = ffmpegBin("ffmpeg");
   try {

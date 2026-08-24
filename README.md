@@ -7,27 +7,29 @@ Scalable backend API for RanaDownloader built with Node.js, Express.js, MongoDB,
 - **Runtime:** Node.js (>=18)
 - **Framework:** Express.js
 - **Database:** MongoDB with Mongoose ODM
-- **Authentication:** JWT (access + refresh tokens)
+- **Authentication:** JWT (access + refresh tokens, token-versioned revocation)
 - **Password Hashing:** bcrypt
 - **Validation:** AJV
-- **Security:** Helmet, CORS, Rate Limiting
-- **Logging:** Winston + Morgan
-- **Compression:** express-compression
+- **Security:** Helmet, CORS, Rate Limiting, SSRF-guarded outbound HTTP
+- **Media Pipeline:** yt-dlp, ffmpeg/ffprobe, Puppeteer (headless Chromium)
+- **Logging:** Winston + Morgan (sensitive values redacted)
+- **Compression:** compression
 
 ## Project Structure
 
 ```
 server/
-  config/           # Environment config, DB connection, constants
+  config/           # Environment config, DB connection, constants, limits
   controllers/      # Request handlers
   routes/           # API route definitions
   models/           # Mongoose schemas
-  middleware/        # Auth, validation, error handling, rate limiting
-  services/         # Business logic
-  utils/            # Helpers (JWT, password, logger, response formatter)
+  middleware/       # Auth, validation, error handling, rate limiting, logging
+  services/         # Business logic + per-platform media extractors
+  utils/            # safeHttp (SSRF client), JWT, redaction, concurrency, tempDisk...
   validators/       # AJV validation schemas
+  tests/            # node:test unit + integration suites
   logs/             # Application logs
-  uploads/          # User uploads
+  uploads/          # Transient download staging (auto-swept)
   app.js            # Express app setup
   server.js         # Server entry point
 ```
@@ -36,6 +38,8 @@ server/
 
 - Node.js >= 18
 - MongoDB (local or Atlas)
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) on PATH
+- [ffmpeg](https://ffmpeg.org) + ffprobe on PATH (or set `FFMPEG_PATH`)
 
 ## Installation
 
@@ -60,9 +64,19 @@ Edit `.env` with your values:
 | `JWT_REFRESH_SECRET` | Refresh token secret | (must set) |
 | `JWT_EXPIRES_IN` | Access token TTL | `1h` |
 | `JWT_REFRESH_EXPIRES_IN` | Refresh token TTL | `7d` |
-| `CORS_ORIGIN` | Allowed frontend origin | `http://localhost:3000` |
-| `RATE_LIMIT_WINDOW_MS` | Rate limit window (ms) | `900000` |
-| `RATE_LIMIT_MAX` | Max requests per window | `100` |
+| `CORS_ORIGIN` | Comma-separated allowed origins | `http://localhost:3000` |
+| `RATE_LIMIT_WINDOW_MS` | General rate limit window (ms) | `900000` |
+| `RATE_LIMIT_MAX` | Max general requests per window | `100` |
+| `AUTH_RATE_LIMIT_MAX` | Auth attempts per 15 min / IP | `15` |
+| `CONTACT_RATE_LIMIT_MAX` | Contact messages per hour / IP | `5` |
+| `MAX_REDIRECTS` | Outbound redirect hops (0–10) | `5` |
+| `REQUEST_TIMEOUT_MS` | Outbound request timeout | `30000` |
+| `MAX_REMOTE_BYTES` | Cap for in-memory remote responses | `536870912` (512 MB) |
+| `MAX_DOWNLOAD_BYTES` | Per-file download cap | `3221225472` (3 GB) |
+| `MAX_CONCURRENT_DOWNLOADS` | Parallel server-side downloads | `3` |
+| `MAX_TEMP_DISK_BYTES` | Temp-disk quota across all downloads | `8589934592` (8 GB) |
+| `MAX_MEDIA_DURATION_SECONDS` | Reject media longer than this | `21600` (6 h) |
+| `FFMPEG_PATH` | Directory holding ffmpeg/ffprobe binaries | (PATH) |
 
 ## Running
 
@@ -72,6 +86,9 @@ npm run dev
 
 # Production
 npm start
+
+# Tests (uses NODE_ENV=test; integration suite needs a reachable MONGODB_URI)
+npm test
 ```
 
 ## API Endpoints
@@ -82,67 +99,78 @@ npm start
 |---|---|---|---|
 | POST | `/api/auth/register` | No | Register a new user |
 | POST | `/api/auth/login` | No | Login |
-| POST | `/api/auth/logout` | Yes | Logout |
-| POST | `/api/auth/refresh` | No | Refresh access token |
+| POST | `/api/auth/logout` | Yes | Logout (clears refresh token) |
+| POST | `/api/auth/logout-all` | Yes | Revoke every issued session |
+| POST | `/api/auth/refresh` | No | Rotate refresh token / mint access token |
 | POST | `/api/auth/forgot-password` | No | Request password reset |
-| POST | `/api/auth/reset-password` | No | Reset password with token |
+| POST | `/api/auth/reset-password` | No | Reset password with token (revokes sessions) |
 
 ### User
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | GET | `/api/users/profile` | Yes | Get current user profile |
-| PUT | `/api/users/profile` | Yes | Update profile |
-| DELETE | `/api/users/profile` | Yes | Delete account |
-| PUT | `/api/users/change-password` | Yes | Change password |
+| PUT | `/api/users/profile` | Yes | Update profile (validated: name/email/avatar) |
+| DELETE | `/api/users/profile` | Yes | Delete account (cascade-deletes history) |
+| PUT | `/api/users/change-password` | Yes | Change password (revokes other sessions) |
 
 ### Media
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| POST | `/api/media/analyze` | Yes | Analyze a media URL |
+| POST | `/api/analyze` | Optional | Analyze a media URL (safe metadata only) |
+
+### Download
+
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| POST | `/api/download` | No | Server-side download then stream (`url`, optional `cookies`) |
+| GET | `/api/download/direct` | No | Instant pipe of a CDN URL (`url` or `mediaUrl`; no cookies) |
 
 ### History
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | GET | `/api/history` | Yes | Get download history (paginated) |
-| DELETE | `/api/history/:id` | Yes | Delete history entry |
+| DELETE | `/api/history/:id` | Yes | Delete history entry (owner only) |
 
 ### Contact
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| POST | `/api/contact` | No | Send a contact message |
-
-### Analytics
-
-| Method | Endpoint | Auth | Description |
-|---|---|---|---|
-| GET | `/api/analytics?days=7` | No | Get recent analytics |
+| POST | `/api/contact` | No | Send a contact message (rate limited + cooldown) |
 
 ### Health
 
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
-| GET | `/health` | No | Health check |
+| GET | `/health` | No | Liveness probe |
+| GET | `/ready` | No | Readiness probe (MongoDB, yt-dlp, ffmpeg, Chromium) |
 
 ## Supported Platforms
 
-YouTube, Vimeo, Instagram, TikTok, Twitter/X, Facebook, Reddit
+YouTube, Vimeo, Instagram, TikTok, Twitter/X, Facebook, Reddit, Pinterest,
+LinkedIn, Snapchat, Rumble, Threads, Bluesky, ShareChat
 
 > **Note:** The media analysis endpoint provides safe metadata only (title, thumbnail, platform detection). It does not bypass platform restrictions or download copyrighted content.
 
 ## Security Features
 
-- Helmet security headers
-- CORS protection
-- Rate limiting (general + auth-specific)
-- JWT access/refresh token rotation
-- Password hashing with bcrypt (12 rounds)
-- Input validation with AJV
-- Centralized error handling
-- Environment variable configuration
+- Helmet security headers; CORS allowlist (403 for unknown origins)
+- Tiered rate limiting (general, auth, analyze, download, contact)
+- JWT access/refresh rotation — refresh tokens are single-use, hashed at rest,
+  and carry a `ver` claim tied to the account's `tokenVersion`
+- Session revocation: password change/reset and logout-all invalidate every
+  previously issued token instantly
+- SSRF guard: every user-supplied URL is DNS-resolved and checked against
+  private/loopback/link-local ranges, re-validating each redirect hop; HLS
+  playlists are validated segment-by-segment before any processing
+- Byte/time caps on all outbound fetches; per-file size cap, global download
+  concurrency semaphore, and a temp-disk quota on the media pipeline
+- Input validation with strict AJV schemas (no unknown fields, cookies never
+  accepted via query string)
+- Log redaction of signed query params, cookies, and bearer/JWT strings
+- Cascade deletion of personal data on account deletion
 
 ## License
 

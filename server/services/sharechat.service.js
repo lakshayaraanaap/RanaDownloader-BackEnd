@@ -1,9 +1,6 @@
-const https = require("https");
-const http = require("http");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
-
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const { ssrfBuffer } = require("../utils/safeHttp");
 
 function formatDuration(seconds) {
   if (!seconds || seconds < 1) return null;
@@ -19,49 +16,25 @@ function parseIsoDuration(iso) {
   return (parseInt(m[1] || 0) * 60) + Math.round(parseFloat(m[2] || 0));
 }
 
-function httpGetText(url, redirects = 0) {
-  return new Promise((resolve, reject) => {
-    try {
-      const parsed = new URL(url);
-      const mod = parsed.protocol === "https:" ? https : http;
-      const req = mod.get(
-        {
-          hostname: parsed.hostname,
-          path: parsed.pathname + parsed.search,
-          headers: {
-            "User-Agent": UA,
-            Accept: "text/html,application/xhtml+xml",
-            "Accept-Language": "en-US,en;q=0.9",
-          },
-        },
-        (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
-            res.resume();
-            const loc = res.headers.location.startsWith("http")
-              ? res.headers.location
-              : new URL(res.headers.location, url).href;
-            return resolve(httpGetText(loc, redirects + 1));
-          }
-          if (res.statusCode !== 200) {
-            res.resume();
-            return reject(new AppError(`ShareChat returned HTTP ${res.statusCode}. The post may have been deleted or is private.`, 400));
-          }
-          let data = "";
-          res.setEncoding("utf8");
-          res.on("data", (c) => (data += c));
-          res.on("end", () => resolve(data));
-          res.on("error", reject);
-        }
-      );
-      req.on("error", reject);
-      req.setTimeout(20000, () => {
-        req.destroy();
-        reject(new AppError("ShareChat request timed out", 504));
-      });
-    } catch (e) {
-      reject(e);
+async function httpGetText(url) {
+  try {
+    const { status, body } = await ssrfBuffer(url, {
+      timeout: 20000,
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+    });
+    if (status !== 200) {
+      throw new AppError(`ShareChat returned HTTP ${status}. The post may have been deleted or is private.`, 400);
     }
-  });
+    return body.toString("utf8");
+  } catch (err) {
+    if (err instanceof AppError && err.message.includes("timed out")) {
+      throw new AppError("ShareChat request timed out", 504);
+    }
+    throw err instanceof AppError ? err : new AppError(`ShareChat request failed: ${err.message}`, err.statusCode || 502);
+  }
 }
 
 function unescapeHtml(s) {

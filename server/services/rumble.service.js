@@ -1,5 +1,3 @@
-const https = require("https");
-const http = require("http");
 const fs = require("fs");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
@@ -7,6 +5,8 @@ const { promisify } = require("util");
 const logger = require("../utils/logger");
 const { AppError } = require("../utils/errorFormatter");
 const { ffmpegBin } = require("../utils/ffmpegPath");
+const { ssrfToFile, assertHlsManifestSafe } = require("../utils/safeHttp");
+const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
 
 const execFileAsync = promisify(execFile);
 
@@ -82,8 +82,10 @@ async function fetchPlayerConfig(page, canonicalHref, videoIdHint) {
       });
     };
     for (const [key, val] of Object.entries(ua.tar || {})) {
-      const h = parseInt(key, 10) > 1080 ? null : parseInt(key, 10);
-      push(val && val.url, h, "tar");
+      const h = parseInt(key, 10);
+      // Keep the true height (e.g. 1440/2160) instead of nulling it out —
+      // null makes the quality label fall back to "Best available".
+      push(val && val.url, Number.isNaN(h) ? null : h, "tar");
     }
     for (const [key, val] of Object.entries(ua.timeline || {})) {
       const h = parseInt(key, 10);
@@ -112,6 +114,8 @@ async function fetchPlayerConfig(page, canonicalHref, videoIdHint) {
 
 async function getRumbleInfo(rawUrl) {
   const url = normalizeRumbleUrl(rawUrl);
+  // Validate the navigation target before launching any browser work.
+  await assertPublicHttpUrl(url);
   logger.info(`Rumble: extracting via browser ${url}`);
 
   let scraped;
@@ -301,53 +305,24 @@ async function getRumbleInfo(rawUrl) {
   };
 }
 
-function downloadRumbleFile(fileUrl, outputPath) {
-  return new Promise((resolve, reject) => {
-    const doRequest = (reqUrl, redirects) => {
-      try {
-        const u = new URL(reqUrl);
-        const mod = u.protocol === "https:" ? https : http;
-        const req = mod.get({
-          hostname: u.hostname,
-          path: u.pathname + u.search,
-          headers: {
-            "User-Agent": UA,
-            Referer: "https://rumble.com/",
-            Accept: "*/*",
-          },
-        }, (res) => {
-          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
-            res.resume();
-            const loc = res.headers.location.startsWith("http")
-              ? res.headers.location
-              : new URL(res.headers.location, reqUrl).href;
-            return doRequest(loc, redirects + 1);
-          }
-          if (res.statusCode !== 200) {
-            res.resume();
-            try { fs.unlinkSync(outputPath); } catch {}
-            return reject(new AppError(`Failed to download Rumble media (HTTP ${res.statusCode})`, 500));
-          }
-          const file = fs.createWriteStream(outputPath);
-          res.pipe(file);
-          file.on("finish", () => file.close(resolve));
-          file.on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-        }).on("error", (err) => { try { fs.unlinkSync(outputPath); } catch {} reject(err); });
-        req.setTimeout(60000, () => {
-          req.destroy();
-          try { fs.unlinkSync(outputPath); } catch {}
-          reject(new AppError("Rumble download timed out", 504));
-        });
-      } catch (e) {
-        try { fs.unlinkSync(outputPath); } catch {}
-        reject(e);
-      }
-    };
-    doRequest(fileUrl, 0);
+async function downloadRumbleFile(fileUrl, outputPath) {
+  // Streams via ssrfToFile with SSRF validation on every redirect hop.
+  await ssrfToFile(fileUrl, outputPath, {
+    headers: {
+      "User-Agent": UA,
+      Referer: "https://rumble.com/",
+      Accept: "*/*",
+    },
+    timeout: 60000,
   });
 }
 
 async function downloadRumbleHls(hlsUrl, outputPath) {
+  // Validate the manifest and every referenced URI before ffmpeg fetches.
+  await assertHlsManifestSafe(hlsUrl, {
+    timeout: 30000,
+    headers: { Referer: "https://rumble.com/" },
+  });
   const ffmpeg = ffmpegBin("ffmpeg");
   const args = [
     "-y", "-headers", `Referer: https://rumble.com/\r\nUser-Agent: ${UA}\r\n`,
