@@ -3,8 +3,8 @@
 # so all three system dependencies are baked into this image.
 FROM node:20-slim
 
+# Cache dir must match between the browser install below and runtime lookups.
 ENV NODE_ENV=production \
-    PUPPETEER_SKIP_DOWNLOAD=false \
     PUPPETEER_CACHE_DIR=/opt/puppeteer-cache
 
 # ffmpeg: media muxing/transcoding (HLS remux, audio extraction).
@@ -28,6 +28,10 @@ WORKDIR /app
 
 COPY package*.json ./
 RUN npm ci --omit=dev
+
+# Explicitly install the Chrome build Puppeteer expects at runtime. Relying on
+# the npm postinstall hook silently skips in some CI/docker environments.
+RUN npx puppeteer browsers install chrome
 
 COPY server ./server
 
