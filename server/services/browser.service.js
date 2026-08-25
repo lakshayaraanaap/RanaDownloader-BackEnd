@@ -1,6 +1,7 @@
 ﻿/* global document */
 const puppeteer = require("puppeteer");
 const { AppError } = require("../utils/errorFormatter");
+const { findChrome } = require("../utils/chromePath");
 const logger = require("../utils/logger");
 
 let browserInstance = null;
@@ -51,7 +52,17 @@ async function getBrowser() {
     if (process.platform === "linux") {
       args.unshift("--no-sandbox", "--disable-setuid-sandbox");
     }
-    const browser = await puppeteer.launch({ headless: "new", args });
+    const executablePath = findChrome();
+    if (executablePath) {
+      logger.info(`Using browser executable: ${executablePath}`);
+    } else {
+      logger.warn("No browser executable found — letting Puppeteer resolve it.");
+    }
+    const browser = await puppeteer.launch({
+      headless: "new",
+      args,
+      ...(executablePath ? { executablePath } : {}),
+    });
 
     browser.on("disconnected", () => {
       logger.warn("Headless browser disconnected");

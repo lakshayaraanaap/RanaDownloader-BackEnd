@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { ffmpegBin } = require("../utils/ffmpegPath");
+const { findChrome } = require("../utils/chromePath");
 
 const execFileAsync = promisify(execFile);
 
@@ -27,11 +28,7 @@ async function checkBinary(cmd, args) {
 }
 
 function chromePath() {
-  try {
-    return require("puppeteer").executablePath();
-  } catch {
-    return null;
-  }
+  return findChrome();
 }
 
 async function checkDependencies() {
