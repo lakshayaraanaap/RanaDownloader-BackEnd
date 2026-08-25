@@ -3,11 +3,13 @@ services:
     name: ranadownloader-api
     runtime: node
     plan: starter
-    # ffmpeg is preinstalled on Render's native runtime image; yt-dlp is not,
-    # so we fetch the standalone binary (works without Python) during build.
-    # Puppeteer downloads its own Chrome automatically during npm ci.
-    buildCommand: npm ci --omit=dev && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp
-    startCommand: npm start
+    # ffmpeg is preinstalled on Render's native runtime image; yt-dlp and
+    # Chrome are not, and /usr/local/bin is read-only there. Both binaries are
+    # installed into ./bin (yt-dlp directly, Chrome via symlink) and the start
+    # command prepends ./bin to PATH. PUPPETEER_EXECUTABLE_PATH points at the
+    # symlink so puppeteer.launch() finds Chrome deterministically.
+    buildCommand: npm ci --omit=dev && npx @puppeteer/browsers install chrome@stable --path .puppeteer-cache && mkdir -p bin && CHROME=$(find "$PWD/.puppeteer-cache" -type f -name chrome | head -1) && ln -sf "$CHROME" bin/chrome && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp && chmod +x bin/yt-dlp
+    startCommand: PATH=$PWD/bin:$PATH npm start
     healthCheckPath: /health
     autoDeploy: true
     # Render injects PORT (default 10000); config/env.js reads it.
@@ -16,6 +18,8 @@ services:
         value: production
       - key: TRUST_PROXY
         value: "1"
+      - key: PUPPETEER_EXECUTABLE_PATH
+        value: /opt/render/project/src/bin/chrome
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET
