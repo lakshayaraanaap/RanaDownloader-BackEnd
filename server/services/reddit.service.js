@@ -142,12 +142,12 @@ async function getRedditInfo(url) {
   try {
     await page.setViewport({ width: 1280, height: 900 });
     await page.setUserAgent(UA);
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 40000 });
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
     try { await page.waitForNetworkIdle({ timeout: 6000, idleTime: 1200 }); } catch {}
     await new Promise((r) => setTimeout(r, 2500));
 
-    // Galleries lazy-load their images as you scroll — walk down the post so
-    // every slide's <img> gets a real src before extraction.
+    // Scroll the post so lazily-hydrated web components (gallery slides AND
+    // the shreddit player) receive their media data before extraction.
     try {
       await page.evaluate(async () => {
         await new Promise((resolve) => {
@@ -162,7 +162,7 @@ async function getRedditInfo(url) {
         });
         window.scrollTo(0, 0);
       });
-      await new Promise((r) => setTimeout(r, 900));
+      await new Promise((r) => setTimeout(r, 600));
     } catch {}
 
     dom = await page.evaluate(() => {

@@ -393,18 +393,20 @@ async function fetchMetadata(url) {
   // a standalone progressive URL, so yt-dlp is the reliable source for video formats.
   if (platformKey === "INSTAGRAM") {
     const { getInstagramInfo } = require("./instagram.service");
-    let igResult = null;
-    try {
-      igResult = await getInstagramInfo(url);
-    } catch (err) {
-      logger.info(`Instagram custom scraper failed: ${err.message}`);
-    }
 
-    let info = null;
-    try {
-      info = await ytDlpGetInfo(url, platformKey);
-    } catch (err) {
-      logger.info(`Instagram yt-dlp failed: ${err.message}`);
+    // Both sources are independent — run them concurrently so total wall time
+    // is max(scraper, yt-dlp) instead of their sum.
+    const [igRes, ytRes] = await Promise.allSettled([
+      getInstagramInfo(url),
+      ytDlpGetInfo(url, platformKey),
+    ]);
+    const igResult = igRes.status === "fulfilled" ? igRes.value : null;
+    if (igRes.status === "rejected") {
+      logger.info(`Instagram custom scraper failed: ${igRes.reason?.message || igRes.reason}`);
+    }
+    const info = ytRes.status === "fulfilled" ? ytRes.value : null;
+    if (ytRes.status === "rejected") {
+      logger.info(`Instagram yt-dlp failed: ${ytRes.reason?.message || ytRes.reason}`);
     }
 
     const pf = info ? parseFormats(info.formats || [], info.duration) : { videoFormats: [], audioFormats: [] };
@@ -547,6 +549,13 @@ async function fetchMetadata(url) {
         "This Instagram content requires an Instagram login and cannot be downloaded anonymously.",
         400
       );
+    }
+    // Dailymotion blocks datacenter/server IPs on its scraping endpoints —
+    // fall back to the player metadata API, which mirrors the embedded player.
+    if (platformKey === "DAILYMOTION") {
+      logger.info("Dailymotion: yt-dlp failed — trying player metadata API fallback");
+      const { getDailymotionInfo } = require("./dailymotion.service");
+      return await getDailymotionInfo(url);
     }
     // VK and other sites serve a "please log in" page when rate-limiting
     // anonymous requests � that must not be misread as a cookies problem.
@@ -1105,6 +1114,66 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
           await downloadRumbleHls(matched._directUrl, tmpVideo);
         } else {
           await downloadRumbleFile(matched._directUrl, tmpVideo);
+        }
+      } catch (err) {
+        try { fs.unlinkSync(tmpVideo); } catch {}
+        throw err;
+      }
+      if (mode === "audio") {
+        const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+        try {
+          await extractSnapchatAudio(tmpVideo, outputPath);
+        } catch (err) {
+          try { fs.unlinkSync(tmpVideo); } catch {}
+          try { fs.unlinkSync(outputPath); } catch {}
+          throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
+        }
+        try { fs.unlinkSync(tmpVideo); } catch {}
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
+      }
+      return { stream: fs.createReadStream(tmpVideo), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: tmpVideo };
+    }
+  }
+
+  // Dailymotion fallback formats come from the player metadata API (_dmFallback)
+  // and carry _directUrl (+ _hls for HLS variants) — yt-dlp never saw them, so
+  // handle them here. When yt-dlp analysis worked normally, fall through.
+  if (platformKey === "DAILYMOTION") {
+    const info = await fetchMetadata(url);
+    if (!info || !info._dmFallback) {
+      // Normal yt-dlp path handles these — continue below.
+    } else {
+      const pool =
+        mode === "audio" ? info.audioFormats || [] :
+        mode === "image" ? info.images || [] :
+        info.formats || [];
+      const matched = pool.find((f) => f.quality === quality) ||
+        (mode === "image" ? pool[0] : pool.find((f) => !f._hls) || pool[0]);
+      if (!matched?._directUrl) throw new AppError("No downloadable media found for this Dailymotion video", 400);
+
+      const { downloadDailymotionHls, downloadDailymotionFile } = require("./dailymotion.service");
+      const { extractSnapchatAudio } = require("./snapchat.service");
+
+      if (mode === "image") {
+        const ext = matched.ext || "jpg";
+        const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+        await downloadDailymotionFile(matched._directUrl, outputPath);
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
+      }
+
+      // Progressive MP4 → plain HTTP; HLS → ffmpeg remux
+      if (mode !== "audio" && !matched._hls) {
+        const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+        await downloadDailymotionFile(matched._directUrl, outputPath);
+        return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
+      }
+
+      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
+      try {
+        if (matched._hls) {
+          await downloadDailymotionHls(matched._directUrl, tmpVideo);
+        } else {
+          await downloadDailymotionFile(matched._directUrl, tmpVideo);
         }
       } catch (err) {
         try { fs.unlinkSync(tmpVideo); } catch {}

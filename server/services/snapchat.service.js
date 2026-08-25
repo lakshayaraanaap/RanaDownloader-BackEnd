@@ -288,8 +288,8 @@ async function getSnapchatInfo(url) {
     await page.setViewport({ width: 1920, height: 1080 });
     await page.setUserAgent(UA);
 
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25000 });
-    try { await page.waitForNetworkIdle({ timeout: 6000, idleTime: 1200 }); } catch {}
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
+    try { await page.waitForNetworkIdle({ timeout: 4000, idleTime: 1000 }); } catch {}
 
     // Pin the EXACT media for spotlight share links before the player
     // autoplays into recommended snaps (which caused wrong-video downloads).
@@ -330,7 +330,7 @@ async function getSnapchatInfo(url) {
     // Click story tiles / watch buttons to trigger media loading
     // (skip on direct story pages — the requested story autoplays on its own;
     // skip when media is already pinned — clicking advances the player)
-    for (let i = 0; i < 3 && !isStoryPage && !pinned; i++) {
+    for (let i = 0; i < 2 && !isStoryPage && !pinned; i++) {
       try {
         const clicked = await page.evaluate(() => {
           const candidates = [
@@ -349,8 +349,8 @@ async function getSnapchatInfo(url) {
           return true;
         });
         if (!clicked) break;
-        await new Promise((r) => setTimeout(r, 3000));
-        try { await page.waitForNetworkIdle({ timeout: 4000, idleTime: 1000 }); } catch {}
+        await new Promise((r) => setTimeout(r, 2000));
+        try { await page.waitForNetworkIdle({ timeout: 2500, idleTime: 1000 }); } catch {}
       } catch { break; }
     }
 
@@ -359,7 +359,7 @@ async function getSnapchatInfo(url) {
       await page.evaluate(() => {
         document.querySelectorAll("video").forEach((v) => { try { v.muted = true; v.play(); } catch {} });
       });
-      await new Promise((r) => setTimeout(r, isStoryPage ? 5000 : 3000));
+      await new Promise((r) => setTimeout(r, isStoryPage ? 3000 : 2000));
     } catch {}
 
     // Re-extract video sources after autoplay (the story player populates src lazily)
@@ -389,7 +389,7 @@ async function getSnapchatInfo(url) {
     let activeUrl = null;
     if (!pinned) {
       const activeStart = Date.now();
-      while (Date.now() - activeStart < 15000) {
+      while (Date.now() - activeStart < 10000) {
         try {
           activeUrl = await page.evaluate(() => {
             const videos = [...document.querySelectorAll("video")];
