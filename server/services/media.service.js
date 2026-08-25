@@ -9,7 +9,7 @@ const { limits } = require("../config/limits");
 const { assertMediaDurationWithinLimit, assertAnalyzedDurationWithinLimit } = require("../utils/mediaGuards");
 const { formatDuration, parseFormats } = require("../utils/mediaFormat");
 const { ffmpegBin } = require("../utils/ffmpegPath");
-const { DOWNLOAD_STATUS } = require("../config/constants");
+const { DOWNLOAD_STATUS, SUPPORTED_PLATFORMS } = require("../config/constants");
 const DownloadHistory = require("../models/DownloadHistory");
 const logger = require("../utils/logger");
 
@@ -746,7 +746,6 @@ async function fetchMetadata(url) {
     platformKey,
     url,
     formats: videoFormats,
-    videoFormats,
     audioFormats,
     images,
   };
@@ -1445,7 +1444,7 @@ const getDirectDownload = async (url, quality, mode = "video") => {
   }
 
   const directUrl = item?._directUrl;
-  // Transcode tiers (Threads Normal/Low) need server-side processing � the
+  // Transcode tiers (Threads Normal/Low) need server-side processing - the
   // CDN only hosts the single original rendition. HLS playlists (Rumble etc.)
   // also cannot be piped raw and must go through getStream/ffmpeg.
   if (!directUrl || item._hls || item._transcodeHeight || /\.(m3u8|mpd)(\?|$)|r_file=chunklist/i.test(directUrl)) return null;

@@ -16,6 +16,11 @@ module.exports = {
         /^(https?:\/\/)?(www\.)?youtube\.com\/shorts\/[\w-]+/,
         /^(https?:\/\/)?youtu\.be\/[\w-]+/,
         /^(https?:\/\/)?(www\.)?youtube\.com\/embed\/[\w-]+/,
+        /^(https?:\/\/)?m\.youtube\.com\/watch\?v=[\w-]+/,
+        /^(https?:\/\/)?m\.youtube\.com\/shorts\/[\w-]+/,
+        /^(https?:\/\/)?music\.youtube\.com\/watch\?v=[\w-]+/,
+        /^(https?:\/\/)?(www\.)?youtube\.com\/v\/[\w-]+/,
+        /^(https?:\/\/)?tv\.youtube\.com\/watch\?v=[\w-]+/,
       ],
     },
     INSTAGRAM: {
