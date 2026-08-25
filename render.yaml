@@ -21,6 +21,15 @@ services:
         sync: false
       - key: APP_URL
         sync: false
+      # --- Resource limits tuned for the Starter plan (512 MB RAM) ---
+      # Prevent OOM kills from parallel yt-dlp/ffmpeg/Puppeteer jobs.
+      # Raise these if you upgrade to Standard (2 GB) or higher.
+      - key: MAX_CONCURRENT_DOWNLOADS
+        value: "1"
+      - key: MAX_DOWNLOAD_BYTES
+        value: "1073741824"   # 1 GB per file cap
+      - key: MAX_TEMP_DISK_BYTES
+        value: "2147483648"   # 2 GB combined temp-disk quota
       # Anti-bot workarounds (set in Render dashboard after deploy):
       #   1. Upload cookies.txt (Netscape format, from a logged-in browser via
       #      the "Get cookies.txt LOCALLY" extension) as a Secret File, then:

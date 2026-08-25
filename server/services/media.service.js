@@ -9,7 +9,7 @@ const { limits } = require("../config/limits");
 const { assertMediaDurationWithinLimit, assertAnalyzedDurationWithinLimit } = require("../utils/mediaGuards");
 const { formatDuration, parseFormats } = require("../utils/mediaFormat");
 const { ffmpegBin } = require("../utils/ffmpegPath");
-const { DOWNLOAD_STATUS, SUPPORTED_PLATFORMS } = require("../config/constants");
+const { DOWNLOAD_STATUS } = require("../config/constants");
 const DownloadHistory = require("../models/DownloadHistory");
 const logger = require("../utils/logger");
 
