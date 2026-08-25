@@ -1,8 +1,13 @@
 services:
   - type: web
     name: ranadownloader-api
-    runtime: docker
+    runtime: node
     plan: starter
+    # ffmpeg is preinstalled on Render's native runtime image; yt-dlp is not,
+    # so we fetch the standalone binary (works without Python) during build.
+    # Puppeteer downloads its own Chrome automatically during npm ci.
+    buildCommand: npm ci --omit=dev && curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp
+    startCommand: npm start
     healthCheckPath: /health
     autoDeploy: true
     # Render injects PORT (default 10000); config/env.js reads it.

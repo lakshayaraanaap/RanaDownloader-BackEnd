@@ -1,4 +1,5 @@
 require("dotenv").config();
+const fs = require("fs");
 
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -59,6 +60,9 @@ const env = {
   // YTDLP_COOKIES_FILE: Netscape-format cookies.txt exported from a logged-in
   //   browser (Render Secret File: /etc/secrets/cookies.txt). Passed to every
   //   yt-dlp call when the file exists.
+  // YTDLP_COOKIES: the raw Netscape cookies.txt CONTENTS as an env var — for
+  //   platforms without mounted secret files (Hugging Face Spaces secrets).
+  //   Materialized to a temp file once at startup.
   // INSTAGRAM_COOKIE: just the "sessionid" value from an logged-in IG session —
   //   injected into Instagram HTTP requests and Puppeteer pages.
   // YTDLP_PROXY: optional "http://user:pass@host:port" routed through --proxy.
@@ -66,5 +70,18 @@ const env = {
   INSTAGRAM_COOKIE: process.env.INSTAGRAM_COOKIE || "",
   YTDLP_PROXY: process.env.YTDLP_PROXY || "",
 };
+
+// Hugging Face Spaces (and similar) expose secrets only as env vars. When the
+// raw cookie contents are provided, write them to a temp file yt-dlp accepts.
+if (!env.YTDLP_COOKIES_FILE && process.env.YTDLP_COOKIES) {
+  try {
+    const os = require("os");
+    const cookiesPath = `${os.tmpdir()}/ytdlp-cookies-${process.pid}.txt`;
+    fs.writeFileSync(cookiesPath, process.env.YTDLP_COOKIES, { mode: 0o600 });
+    env.YTDLP_COOKIES_FILE = cookiesPath;
+  } catch (err) {
+    console.warn(`[env] Could not materialize YTDLP_COOKIES to a file: ${err.message}`);
+  }
+}
 
 module.exports = env;
