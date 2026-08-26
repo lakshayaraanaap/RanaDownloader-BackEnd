@@ -6,4 +6,6 @@ server/uploads/*
 .DS_Store
 coverage/
 .cache/
+bgutil-ytdlp-pot-provider/
+yt-dlp-plugins/
 .aider*

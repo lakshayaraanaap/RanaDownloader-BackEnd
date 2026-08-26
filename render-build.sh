@@ -16,6 +16,22 @@ cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffprobe bin/ffprobe
 chmod a+rx bin/ffmpeg bin/ffprobe
 rm -rf /tmp/ffmpeg-master-latest-linux64-gpl /tmp/ffmpeg.tar.xz
 
+echo "==> Installing yt-dlp PO Token provider plugin..."
+PLUGIN_DIR="yt-dlp-plugins"
+mkdir -p "$PLUGIN_DIR"
+curl -L https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/latest/download/bgutil-ytdlp-pot-provider.zip -o /tmp/pot-provider.zip
+unzip -o /tmp/pot-provider.zip -d "$PLUGIN_DIR"
+rm /tmp/pot-provider.zip
+
+echo "==> Cloning bgutil PO Token server..."
+if [ ! -d bgutil-ytdlp-pot-provider ]; then
+  git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
+fi
+cd bgutil-ytdlp-pot-provider/server
+npm ci --production
+npx tsc
+cd ../..
+
 echo "==> Installing npm packages..."
 npm install
 
