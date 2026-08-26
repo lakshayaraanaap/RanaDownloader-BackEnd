@@ -7,6 +7,10 @@ const env = require("../config/env");
 const generalLimiter = rateLimit({
   windowMs: env.RATE_LIMIT_WINDOW_MS,
   max: env.RATE_LIMIT_MAX,
+  // Load-balancer probes poll these every few seconds from a small set of
+  // internal IPs; counting them against the shared budget would exhaust it
+  // and make the platform flag the instance unhealthy.
+  skip: (req) => req.path === "/health" || req.path === "/ready",
   message: {
     success: false,
     message: "Too many requests, please try again later.",

@@ -244,7 +244,7 @@ async function fetchRumbleThumb(pageUrl) {
     const m =
       html.match(/<meta[^>]+(?:property|name)=["']?og:image["']?[^>]+content=["']?([^"'\s>]+)["']?/i) ||
       html.match(/<meta[^>]+content=["']?([^"'\s>]+)["']?[^>]+(?:property|name)=["']?og:image["']?/i);
-    return m ? m[1].replace(/&/g, "&") : null;
+    return m ? m[1].replace(/&amp;/g, "&") : null;
 }
 
 // YouTube answers datacenter IPs (Render/Vercel/AWS) with a "confirm you're
@@ -351,8 +351,11 @@ async function fetchMetadata(url) {
     let videoInfo = null;
     try { videoInfo = await ytDlpGetInfo(url, platformKey); } catch {}
 
-    const formats = videoInfo ? parseFormats(videoInfo.formats || [], videoInfo.duration).videoFormats : [];
-    const audioFormats = videoInfo ? parseFormats(videoInfo.formats || [], videoInfo.duration).audioFormats : [];
+    const parsedPin = videoInfo
+      ? parseFormats(videoInfo.formats || [], videoInfo.duration)
+      : { videoFormats: [], audioFormats: [] };
+    const formats = parsedPin.videoFormats;
+    const audioFormats = parsedPin.audioFormats;
     const images = pinInfo?.images || [];
 
     if (formats.length === 0 && images.length === 0) {

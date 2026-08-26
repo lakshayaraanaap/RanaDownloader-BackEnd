@@ -157,6 +157,10 @@ async function ssrfToFile(urlString, outputPath, opts = {}) {
     }
 
     const file = fs.createWriteStream(outputPath);
+    // Attached at creation so it can never miss the event; resolves exactly
+    // once when the descriptor is guaranteed released (Windows keeps the
+    // path delete-locked until then).
+    const closed = new Promise((resolve) => file.once("close", resolve));
     let failed = false;
     let received = 0;
 
@@ -165,8 +169,14 @@ async function ssrfToFile(urlString, outputPath, opts = {}) {
       failed = true;
       destroyQuietly(res);
       file.destroy();
-      try { fs.unlinkSync(outputPath); } catch {}
-      reject(err instanceof AppError ? err : new AppError(err.message || "Download failed", 500));
+      // Reject only after the fd is released and the partial file removal
+      // has completed, so callers never observe a locked or half-cleaned-up
+      // state (Windows cannot unlink an open file).
+      closed.then(() => {
+        fs.unlink(outputPath, () =>
+          reject(err instanceof AppError ? err : new AppError(err.message || "Download failed", 500))
+        );
+      });
     };
 
     res.on("data", (chunk) => {
@@ -377,7 +387,10 @@ async function assertHlsManifestSafe(playlistUrl, opts = {}) {
     headers,
   });
 
-  const jobs = [];
+  // Media playlists reference hundreds/thousands of segments that share a
+  // handful of hosts — validate each UNIQUE URI once and run the checks
+  // concurrently instead of serially awaiting every segment.
+  const uris = new Set();
   for (const ref of parseM3u8Uris(text)) {
     let abs;
     try {
@@ -388,13 +401,20 @@ async function assertHlsManifestSafe(playlistUrl, opts = {}) {
     if (!/^https?:$/i.test(abs.protocol)) {
       throw new AppError("HLS playlist references a non-http URI", 502);
     }
-    const isNested = /\.m3u8(\?|$)/i.test(abs.pathname + abs.search);
-    await assertPublicHttpUrl(abs.href);
-    if (isNested && depth > 0) {
-      jobs.push(assertHlsManifestSafe(abs.href, { ...opts, depth: depth - 1, seen }));
-    }
+    uris.add(abs.href);
   }
-  await Promise.all(jobs);
+
+  const nestedJobs = [];
+  const validations = [...uris].map(async (href) => {
+    await assertPublicHttpUrl(href);
+    if (/\.m3u8(\?|$)/i.test(new URL(href).pathname + new URL(href).search) && depth > 0) {
+      nestedJobs.push(
+        assertHlsManifestSafe(href, { ...opts, depth: depth - 1, seen })
+      );
+    }
+  });
+  await Promise.all(validations);
+  await Promise.all(nestedJobs);
 }
 
 module.exports = {

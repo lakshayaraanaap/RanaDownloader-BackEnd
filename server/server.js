@@ -54,14 +54,24 @@ const startServer = async () => {
     server.timeout = 600000;
     server.keepAliveTimeout = 65000;
 
+    // Safety net: active download streams can hold connections open for
+    // minutes; without this a stuck close() would delay the crash-restart
+    // (Render auto-restarts only after the process actually exits).
+    const forceExit = () => {
+      logger.error("Graceful shutdown timed out — forcing exit");
+      process.exit(1);
+    };
+
     process.on("unhandledRejection", (err) => {
       logger.error(`Unhandled Rejection: ${err.message}`);
       server.close(() => process.exit(1));
+      setTimeout(forceExit, 10000).unref();
     });
 
     process.on("uncaughtException", (err) => {
       logger.error(`Uncaught Exception: ${err.message}`);
       server.close(() => process.exit(1));
+      setTimeout(forceExit, 10000).unref();
     });
   } catch (error) {
     logger.error(`Failed to start server: ${error.message}`);

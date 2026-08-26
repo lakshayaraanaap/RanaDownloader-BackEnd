@@ -250,7 +250,9 @@ const downloadDirect = async (req, res, _next) => {
       } catch (fallbackErr) {
         if (!res.headersSent) {
           const fStatus = fallbackErr instanceof AppError ? (fallbackErr.statusCode || 500) : 500;
-          res.status(fStatus).json({ success: false, message: fallbackErr.message });
+          const fMessage =
+            fStatus >= 500 ? "Internal server error" : fallbackErr.message || "Download failed";
+          res.status(fStatus).json({ success: false, message: fMessage });
         }
       }
     }

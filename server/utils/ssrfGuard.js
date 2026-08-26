@@ -1,5 +1,6 @@
 const net = require("net");
 const dns = require("dns").promises;
+const dnsCb = require("dns");
 const { AppError } = require("./errorFormatter");
 
 /**
@@ -112,20 +113,28 @@ function isLoopbackIp(ip) {
  */
 function makeGuardedLookup() {
   return function guardedLookup(hostname, options, callback) {
-    dns.lookup(hostname, { all: true, verbatim: true }, (err, records) => {
+    // dnsCb is the callback-style API — the promises API would ignore the
+    // callback and the request would hang forever.
+    dnsCb.lookup(hostname, { all: true, verbatim: true }, (err, records) => {
       if (err) return callback(err);
       const allowLoopback = allowTestLoopback();
+      const ok = [];
       for (const record of records) {
         if (isPrivateIp(record.address) && !(allowLoopback && isLoopbackIp(record.address))) {
           return callback(new AppError("Blocked media URL host", 400));
         }
+        ok.push(record);
       }
+      if (ok.length === 0) return callback(new Error(`Could not resolve ${hostname}`));
+
+      // Node calls this hook with all:true when autoSelectFamily is enabled
+      // (default since Node 20) and expects an array of {address, family};
+      // otherwise it expects a single (address, family) pair.
+      if (options?.all) return callback(null, ok);
+
       const family = options?.family || 0;
       const pick =
-        (family ? records.find((r) => r.family === family) : null) ||
-        records[0] ||
-        null;
-      if (!pick) return callback(new Error(`Could not resolve ${hostname}`));
+        (family ? ok.find((r) => r.family === family) : null) || ok[0];
       callback(null, pick.address, pick.family);
     });
   };

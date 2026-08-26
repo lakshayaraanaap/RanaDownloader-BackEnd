@@ -20,6 +20,7 @@ module.exports = {
         /^(https?:\/\/)?m\.youtube\.com\/shorts\/[\w-]+/,
         /^(https?:\/\/)?music\.youtube\.com\/watch\?v=[\w-]+/,
         /^(https?:\/\/)?(www\.)?youtube\.com\/v\/[\w-]+/,
+        /^(https?:\/\/)?(www\.)?youtube\.com\/live\/[\w-]+/,
         /^(https?:\/\/)?tv\.youtube\.com\/watch\?v=[\w-]+/,
       ],
     },
@@ -45,6 +46,7 @@ module.exports = {
         /^(https?:\/\/)?fb\.watch\/[\w-]+/,
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/reel\/\d+/,
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/.*\/photo\//,
+        /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/photo\//,
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/photo\.php/,
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/video\.php/,  // Added for video.php URLs
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/share\/p\/[\w-]+/,
@@ -65,7 +67,7 @@ module.exports = {
         /^(https?:\/\/)?(www\.|old\.|new\.|np\.)?reddit\.com\/comments\/[\w]+/,
         /^(https?:\/\/)?(www\.)?reddit\.com\/video\/[\w]+/,
         /^(https?:\/\/)?(www\.|old\.|new\.|np\.)?reddit\.com\/r\/\w+\/s\/[\w]+/,
-        /^(https?:\/\/)?(www\.|old\.)?reddit\.com\/gallery\/[\w]+/,
+        /^(https?:\/\/)?(www\.|old\.|new\.|np\.)?reddit\.com\/gallery\/[\w]+/,
         /^(https?:\/\/)?(v\d+\.|v\.)?redd\.it\/[\w]+/,
       ],
     },
@@ -124,6 +126,7 @@ module.exports = {
       name: "Dailymotion",
       patterns: [
         /^(https?:\/\/)?(www\.)?dailymotion\.com\/video\/[\w-]+/,
+        /^(https?:\/\/)?(www\.)?dailymotion\.com\/(?:embed|player)\/video\/[\w-]+/,
         /^(https?:\/\/)?(geo\.)?dailymotion\.com\/(?:embed|player)\.html\?video=[\w-]+/,
         /^(https?:\/\/)?dai\.ly\/[\w-]+/,
       ],
