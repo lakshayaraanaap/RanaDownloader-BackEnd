@@ -10,11 +10,8 @@ function ffmpegBin(name = "ffmpeg") {
   const exe = process.platform === "win32" ? `${name}.exe` : name;
   if (env.FFMPEG_PATH) return path.join(env.FFMPEG_PATH, exe);
   try {
-    const staticPath = require("ffmpeg-ffprobe-static");
-    if (staticPath) {
-      if (name === "ffmpeg") return staticPath;
-      return path.join(path.dirname(staticPath), exe);
-    }
+    const staticPath = require("ffmpeg-static");
+    if (staticPath) return staticPath;
   } catch {}
   return exe;
 }

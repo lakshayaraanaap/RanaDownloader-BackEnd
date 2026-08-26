@@ -31,3 +31,7 @@ services:
         value: info
       - key: PUPPETEER_CACHE_DIR
         value: /opt/render/project/src/.cache/puppeteer
+      - key: PUPPETEER_EXECUTABLE_PATH
+        value: /opt/render/project/src/bin/chrome
+      - key: FFMPEG_PATH
+        value: /opt/render/project/src/bin
