@@ -24,11 +24,10 @@ unzip -o /tmp/pot-provider.zip -d "$PLUGIN_DIR"
 rm /tmp/pot-provider.zip
 
 echo "==> Cloning bgutil PO Token server..."
-if [ ! -d bgutil-ytdlp-pot-provider ]; then
-  git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
-fi
+rm -rf bgutil-ytdlp-pot-provider
+git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
 cd bgutil-ytdlp-pot-provider/server
-npm install --production
+npm install
 npx tsc
 cd ../..
 

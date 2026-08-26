@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     buildCommand: bash render-build.sh
-    startCommand: export PATH="/opt/render/project/src/bin:$PATH" && cd bgutil-ytdlp-pot-provider/server && node build/main.js & sleep 3 && cd /opt/render/project/src && npm start
+    startCommand: export PATH="/opt/render/project/src/bin:$PATH" && npm start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
