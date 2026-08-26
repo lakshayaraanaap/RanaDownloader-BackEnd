@@ -29,3 +29,5 @@ services:
         sync: false
       - key: LOG_LEVEL
         value: info
+      - key: PUPPETEER_CACHE_DIR
+        value: /opt/render/project/src/.cache/puppeteer

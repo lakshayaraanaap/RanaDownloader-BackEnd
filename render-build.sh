@@ -12,6 +12,7 @@ echo "==> Installing npm packages..."
 npm install
 
 echo "==> Installing Chromium for Puppeteer..."
+export PUPPETEER_CACHE_DIR=/opt/render/project/src/.cache/puppeteer
 npx puppeteer browsers install chrome
 
 echo "==> Build complete."
