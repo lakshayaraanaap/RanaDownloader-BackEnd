@@ -46,6 +46,7 @@ module.exports = {
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/reel\/\d+/,
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/.*\/photo\//,
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/photo\.php/,
+        /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/video\.php/,  // Added for video.php URLs
         /^(https?:\/\/)?(www\.|m\.|mobile\.)?facebook\.com\/share\/p\/[\w-]+/,
       ],
     },
@@ -157,8 +158,9 @@ module.exports = {
       name: "Rumble",
       patterns: [
         // IDs are base36 tokens containing at least one digit (v7897ii, vshp03) —
-        // the digit lookahead rejects ordinary paths like /volunteer-page.html
-        /^(https?:\/\/)?(www\.|m\.)?rumble\.com\/v(?=[a-z0-9]*\d)[a-z0-9]{4,12}[-.][\w-]*\.?html?/i,
+        // the digit lookahead rejects ordinary paths like /volunteer-page.html;
+        // slugs may contain dots (e.g. v6wucwy-7.29.25-title.html)
+        /^(https?:\/\/)?(www\.|m\.)?rumble\.com\/v(?=[a-z0-9]*\d)[a-z0-9]{3,12}(-[^/]*)?\.html?/i,
         /^(https?:\/\/)?(www\.|m\.)?rumble\.com\/(?:shorts|embed)\/v[\w.-]+/,
       ],
     },

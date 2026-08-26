@@ -13,24 +13,6 @@ const logger = require("../utils/logger");
 const downloadSemaphore = new Semaphore(limits.maxConcurrentDownloads);
 
 const UPLOADS_DIR = path.join(__dirname, "..", "uploads");
-// Temp storage is only used by the rare ffmpeg-merge fallback and is wiped
-// immediately after streaming. This sweep removes any orphans left behind
-// by crashes/restarts so the uploads folder never accumulates files.
-const sweepStaleFiles = () => {
-  try {
-    if (!fs.existsSync(UPLOADS_DIR)) return;
-    const cutoff = Date.now() - 30 * 60 * 1000; // never touch active downloads
-    for (const f of fs.readdirSync(UPLOADS_DIR)) {
-      if (!f.startsWith("dl_")) continue;
-      const p = path.join(UPLOADS_DIR, f);
-      try {
-        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
-      } catch {}
-    }
-  } catch {}
-};
-sweepStaleFiles();
-setInterval(sweepStaleFiles, 10 * 60 * 1000).unref();
 
 function sanitizeFilename(name) {
   const clean = String(name || "download")

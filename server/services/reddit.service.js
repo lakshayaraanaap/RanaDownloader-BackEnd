@@ -1,11 +1,24 @@
-﻿/* global document, window */
+/* global document, window */
 const fs = require("fs");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
+const LRUCache = require("lru-cache").LRUCache;
 
 const execFileAsync = promisify(execFile);
+
+// Cache for HTTP GET responses (LRU cache with 100 entries, TTL of 5 minutes)
+const httpGetCache = new LRUCache({
+  max: 100,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for resolved URLs (LRU cache with 50 entries, TTL of 10 minutes)
+const resolveRedirectsCache = new LRUCache({
+  max: 50,
+  ttl: 10 * 60 * 1000 // 10 minutes
+});
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -13,45 +26,95 @@ const { ffmpegBin } = require("../utils/ffmpegPath");
 const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
 const { ssrfBuffer, ssrfToFile, ssrfResolveUrl, assertHlsManifestSafe } = require("../utils/safeHttp");
 
+// Pre-compile regex patterns for extractPostId
+const extractPostIdRegexPatterns = [
+  /\/comments\/([a-z0-9]+)/i,
+  /\/video\/([a-z0-9]+)/i,
+  /\/gallery\/([a-z0-9]+)/i,
+  /redd\.it\/([a-z0-9]+)/i
+];
+
 function httpGet(url) {
+  // Check cache first
+  const cached = httpGetCache.get(url);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   // ssrfBuffer validates the initial URL and every redirect hop.
-  return ssrfBuffer(url, {
+  const result = ssrfBuffer(url, {
     headers: { "User-Agent": UA, Referer: "https://www.reddit.com/", Accept: "*/*" },
     timeout: 30000,
   });
+  httpGetCache.set(url, result);
+  return result;
 }
 
 function httpGetString(url) {
-  return httpGet(url).then((r) => ({ ...r, body: Buffer.isBuffer(r.body) ? r.body.toString("utf-8") : String(r.body) }));
+  // Check cache first
+  const cached = httpGetCache.get(`${url}:string`);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const result = httpGet(url).then((r) => ({ ...r, body: Buffer.isBuffer(r.body) ? r.body.toString("utf-8") : String(r.body) }));
+  httpGetCache.set(`${url}:string`, result);
+  return result;
 }
 
+// Pre-compile regex patterns for extractPostId
 function extractPostId(url) {
-  const m =
-    url.match(/\/comments\/([a-z0-9]+)/i) ||
-    url.match(/\/video\/([a-z0-9]+)/i) ||
-    url.match(/\/gallery\/([a-z0-9]+)/i) ||
-    url.match(/redd\.it\/([a-z0-9]+)/i);
-  return m ? m[1] : null;
+  if (!url) return null;
+  for (const pattern of extractPostIdRegexPatterns) {
+    const m = url.match(pattern);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 // Resolve share/short links (reddit.com/r/sub/s/TOKEN, v.redd.it, gallery)
 // to the real post URL. ssrfResolveUrl follows every redirect hop through
 // the SSRF-guarded client.
 async function resolveRedirects(url, maxHops = 5) {
+  // Create cache key from URL and maxHops
+  const cacheKey = `${url}:${maxHops}`;
+  const cached = resolveRedirectsCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   try {
     const finalUrl = await ssrfResolveUrl(url, {
       timeout: 10000,
       maxRedirects: maxHops,
       headers: { Accept: "text/html,*/*" },
     });
-    return finalUrl || url;
+    const result = finalUrl || url;
+    resolveRedirectsCache.set(cacheKey, result);
+    return result;
   } catch {
-    return url;
+    const result = url;
+    resolveRedirectsCache.set(cacheKey, result);
+    return result;
   }
 }
 
+// Pre-compile regex patterns for decodeHtmlEntities
+const decodeHtmlEntitiesRegex = {
+  amp: /&/g,
+  quot: /"/g,
+  apos: /'/g,
+  lt: /</g,
+  gt: />/g
+};
+
 function decodeHtmlEntities(str) {
-  return String(str || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+  return String(str || "")
+    .replace(decodeHtmlEntitiesRegex.amp, "&")
+    .replace(decodeHtmlEntitiesRegex.quot, '"')
+    .replace(decodeHtmlEntitiesRegex.apos, "'")
+    .replace(decodeHtmlEntitiesRegex.lt, "<")
+    .replace(decodeHtmlEntitiesRegex.gt, ">");
 }
 
 function parseMpd(mpdXml) {
@@ -237,7 +300,7 @@ async function getRedditInfo(url) {
             const meta = data.media_metadata[id];
             if (!meta || meta.status !== "valid") continue;
             const raw = meta.s?.u || meta.s?.gif || null;
-            if (raw) urls.push(String(raw).replace(/&amp;/g, "&"));
+            if (raw) urls.push(String(raw).replace(/&/g, "&"));
           }
           return urls;
         } catch { return []; }

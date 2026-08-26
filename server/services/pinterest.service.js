@@ -1,22 +1,66 @@
 const { AppError } = require("../utils/errorFormatter");
 const { ssrfBuffer, ssrfToFile, ssrfPost } = require("../utils/safeHttp");
+const LRUCache = require("lru-cache").LRUCache;
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+// Pre-compile regex patterns for better performance
+const parsePinUrlRegex = /pinterest\.com\/pin\/(\d+)/i;
+const pinIdFromUrlRegex = /pinterest\.com\/pin\/(\d+)/i;
+
+// Cache for HTTP GET responses (LRU cache with 100 entries, TTL of 5 minutes)
+const httpGetCache = new LRUCache({
+  max: 100,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for HTTP POST responses (LRU cache with 100 entries, TTL of 5 minutes)
+const httpPostCache = new LRUCache({
+  max: 100,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for resolved short URLs (LRU cache with 50 entries, TTL of 10 minutes)
+const resolveShortUrlCache = new LRUCache({
+  max: 50,
+  ttl: 10 * 60 * 1000 // 10 minutes
+});
+
+// Cache for Pinterest session (CSRF token and cookies) with expiry
+let sessionCache = null;
+let sessionExpiry = 0;
+
 async function httpGet(url) {
+  // Check cache first
+  const cached = httpGetCache.get(url);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const { status, body, headers } = await ssrfBuffer(url, {
     headers: { Accept: "text/html" },
   });
-  return { status, body: body.toString("utf8"), headers };
+  const result = { status, body: body.toString("utf8"), headers };
+  httpGetCache.set(url, result);
+  return result;
 }
 
 async function httpPost(url, postData, headers) {
+  // Create cache key from URL, postData, and headers (simplified: we use URL and postData string)
+  const cacheKey = `${url}:${String(postData)}:${JSON.stringify(headers)}`;
+  const cached = httpPostCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const { status, body } = await ssrfPost(
     url,
     Buffer.isBuffer(postData) ? postData : String(postData),
     { headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers } }
   );
-  return { status, body: body.toString("utf8") };
+  const result = { status, body: body.toString("utf8") };
+  httpPostCache.set(cacheKey, result);
+  return result;
 }
 
 function parseCookies(headers) {
@@ -31,26 +75,53 @@ function parseCookies(headers) {
 }
 
 function parsePinUrl(url) {
-  const match = url.match(/pinterest\.com\/pin\/(\d+)/i);
+  if (!url) return null;
+  const match = url.match(parsePinUrlRegex);
   if (match) return { pinId: match[1] };
   return null;
 }
 
 async function resolveShortUrl(url) {
-  if (url.includes("pin.it/")) {
-    const r = await httpGet(url);
-    const match = r.body.match(/pinterest\.com\/pin\/(\d+)/i);
-    if (match) return { pinId: match[1], resolvedUrl: url };
+  if (!url.includes("pin.it/")) return null;
+
+  // Check cache first
+  const cached = resolveShortUrlCache.get(url);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const r = await httpGet(url);
+  const match = r.body.match(pinIdFromUrlRegex);
+  if (match) {
+    const result = { pinId: match[1], resolvedUrl: url };
+    resolveShortUrlCache.set(url, result);
+    return result;
   }
   return null;
 }
 
 async function getSession() {
+  // Return cached session if still valid
+  const now = Date.now();
+  if (sessionCache && now < sessionExpiry) {
+    return sessionCache;
+  }
+
   const r = await httpGet("https://www.pinterest.com/");
   const cookies = parseCookies(r.headers);
   const csrf = cookies["csrftoken"];
   if (!csrf) throw new AppError("Failed to get Pinterest session", 500);
-  return { csrf, cookieStr: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join("; ") };
+
+  const result = {
+    csrf,
+    cookieStr: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join("; ")
+  };
+
+  // Cache session for 5 minutes
+  sessionCache = result;
+  sessionExpiry = now + 5 * 60 * 1000; // 5 minutes from now
+
+  return result;
 }
 
 async function fetchPinData(pinId, csrf, cookieStr) {

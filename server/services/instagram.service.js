@@ -2,14 +2,104 @@ const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const env = require("../config/env");
 const { ssrfBuffer, ssrfHead, ssrfPost, ssrfToFile } = require("../utils/safeHttp");
+const LRUCache = require("lru-cache").LRUCache;
 
-// Datacenter IPs are login-walled by Meta far more aggressively than
-// residential ones; a logged-in sessionid (INSTAGRAM_COOKIE) restores access.
-function igCookieHeader() {
-  return env.INSTAGRAM_COOKIE ? { Cookie: `sessionid=${env.INSTAGRAM_COOKIE}` } : {};
+// Cache for HTTP GET responses (LRU cache with 500 entries, TTL of 5 minutes)
+const httpGetCache = new LRUCache({
+  max: 500,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for HTTP POST responses (LRU cache with 500 entries, TTL of 5 minutes)
+const httpPostCache = new LRUCache({
+  max: 500,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for HTTP HEAD responses (LRU cache with 500 entries, TTL of 5 minutes)
+const httpHeadCache = new LRUCache({
+  max: 500,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Pre-compile regex patterns for better performance
+const cleanUrlRegex = {
+  unicodeAmp: /\\u0026/g,
+  backslashSlash: /\\\//g,
+  backslash: /\\/g
+};
+
+function cleanUrl(s) {
+  return s
+    .replace(cleanUrlRegex.unicodeAmp, "&")
+    .replace(cleanUrlRegex.backslashSlash, "/")
+    .replace(cleanUrlRegex.backslash, "");
 }
 
+// Pre-compile regex patterns for isDownloadableVideoUrl
+const downloadableVideoUrlRegex = {
+  jpgJpegPngWebpGif: /\.(jpg|jpeg|png|webp|gif)/i,
+  bytestartByteend: /bytestart|byteend/,
+  m4s: /\.m4s/,
+  dashinit: /_dashinit|dashinit|video_dash|audio_dash/i,
+  oVideoTf: /\/\/o\d+\/v\/t\d+\/f\d+\//
+};
+
+function isDownloadableVideoUrl(u) {
+  if (!u || typeof u !== "string" || !u.includes("http")) return false;
+  const clean = u.split("?")[0];
+  if (downloadableVideoUrlRegex.jpgJpegPngWebpGif.test(clean)) return false;
+  if (downloadableVideoUrlRegex.bytestartByteend.test(u)) return false;
+  if (downloadableVideoUrlRegex.m4s.test(clean)) return false;
+  if (downloadableVideoUrlRegex.dashinit.test(u)) return false;
+  if (downloadableVideoUrlRegex.oVideoTf.test(u)) return false;
+  return true;
+}
+
+// Pre-compile regex patterns for parseShortcode
+const parseShortcodeRegex = {
+  post: /instagram\.com\/p\/([\w-]+)/,
+  reel: /instagram\.com\/reel\/([\w-]+)/,
+  igtv: /instagram\.com\/tv\/([\w-]+)/
+};
+
+function parseShortcode(url) {
+  let m = url.match(parseShortcodeRegex.post);
+  if (m) return { shortcode: m[1], type: "post" };
+  m = url.match(parseShortcodeRegex.reel);
+  if (m) return { shortcode: m[1], type: "reel" };
+  m = url.match(parseShortcodeRegex.igtv);
+  if (m) return { shortcode: m[1], type: "igtv" };
+  return null;
+}
+
+// Pre-compile regex patterns for tryEmbedPage
+const embedPageVideoPatterns = [
+  /video_url["\s:=]+["']([^"']+)["']/gi,
+  /"video_url"\s*:\s*"([^"]+)"/gi,
+  /<video[^>]+src="([^"]+)"/gi,
+  /data-video-url="([^"]+)"/gi,
+  /"url"\s*:\s*"(https?:\/\/[^"]*\.mp4[^"]*)"/gi
+];
+const embedPageImgPatterns = [
+  /<img[^>]+src="([^"]+)"/gi,
+  /"display_url"\s*:\s*"([^"]+)"/gi,
+  /data-src="([^"]+)"/gi
+];
+const embedPageJsonDataPatterns = [
+  /window\.__additionalDataLoaded\s*\(\s*['"][^'"]*['"]\s*,\s*(\{[\s\S]*?\})\s*\)\s*;/,
+  /window\._sharedData\s*=\s*(\{[\s\S]*?\})\s*;/,
+  /"shortcode_media"\s*:\s*(\{[\s\S]*?\})\s*[,}]/
+];
+
 async function httpGet(url, opts = {}) {
+  // Create cache key from URL and options
+  const cacheKey = `${url}:${JSON.stringify(opts)}`;
+  const cached = httpGetCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const { status, body, headers } = await ssrfBuffer(url, {
     headers: {
       Accept: opts.accept || "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -18,10 +108,19 @@ async function httpGet(url, opts = {}) {
       ...opts.headers,
     },
   });
-  return { status, body: body.toString("utf-8"), headers };
+  const result = { status, body: body.toString("utf-8"), headers };
+  httpGetCache.set(cacheKey, result);
+  return result;
 }
 
 async function httpPost(url, postData, headers = {}) {
+  // Create cache key from URL and postData
+  const cacheKey = `${url}:${postData}`;
+  const cached = httpPostCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const { status, body, headers: resHeaders } = await ssrfPost(
     url,
     Buffer.isBuffer(postData) ? postData : String(postData),
@@ -34,62 +133,45 @@ async function httpPost(url, postData, headers = {}) {
       },
     }
   );
-  return { status, body: body.toString("utf-8"), headers: resHeaders };
-}
-
-function igCookieIfInstagram(url) {
-  try {
-    return new URL(url).hostname.includes("instagram.com") ? igCookieHeader() : {};
-  } catch {
-    return {};
-  }
-}
-
-function parseShortcode(url) {
-  let m = url.match(/instagram\.com\/p\/([\w-]+)/);
-  if (m) return { shortcode: m[1], type: "post" };
-  m = url.match(/instagram\.com\/reel\/([\w-]+)/);
-  if (m) return { shortcode: m[1], type: "reel" };
-  m = url.match(/instagram\.com\/tv\/([\w-]+)/);
-  if (m) return { shortcode: m[1], type: "igtv" };
-  return null;
-}
-
-function cleanUrl(s) {
-  return s.replace(/\\u0026/g, "&").replace(/\\\//g, "/").replace(/\\/g, "");
-}
-
-function dedupeUrls(urls) {
-  const seen = new Set();
-  return urls.filter((u) => {
-    if (!u || seen.has(u)) return false;
-    seen.add(u);
-    return true;
-  });
-}
-
-// DASH fragments / init segments / images are not standalone downloadable videos
-function isDownloadableVideoUrl(u) {
-  if (!u || typeof u !== "string" || !u.includes("http")) return false;
-  const clean = u.split("?")[0];
-  if (/\.(jpg|jpeg|png|webp|gif)/i.test(clean)) return false;
-  if (u.includes("bytestart") || u.includes("byteend")) return false;
-  if (/\.m4s/.test(clean)) return false;
-  if (/_dashinit/.test(u) || /dashinit|video_dash|audio_dash/i.test(u)) return false;
-  if (/\/o\d+\/v\/t\d+\/f\d+\//.test(u)) return false;
-  return true;
+  const result = { status, body: body.toString("utf-8"), headers: resHeaders };
+  httpPostCache.set(cacheKey, result);
+  return result;
 }
 
 async function httpHead(url) {
+  // Create cache key from URL
+  const cacheKey = url;
+  const cached = httpHeadCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   try {
     const probe = await ssrfHead(url, { timeout: 10000 });
-    return {
+    const result = {
       status: probe.status,
       contentLength: probe.contentLength || 0,
       contentType: probe.contentType || "",
     };
+    httpHeadCache.set(cacheKey, result);
+    return result;
   } catch {
-    return { status: 0, contentLength: 0, contentType: "" };
+    const result = { status: 0, contentLength: 0, contentType: "" };
+    httpHeadCache.set(cacheKey, result);
+    return result;
+  }
+}
+
+function igCookieHeader() {
+  return env.INSTAGRAM_COOKIE ? { Cookie: `sessionid=${env.INSTAGRAM_COOKIE}` } : {};
+}
+
+function igCookieIfInstagram(url) {
+  try {
+    const { hostname } = new URL(url);
+    return /(^|\.)instagram\.com$/i.test(hostname) ? igCookieHeader() : {};
+  } catch {
+    return {};
   }
 }
 
@@ -280,14 +362,7 @@ async function tryEmbedPage(shortcode) {
     if (thumbMatch) thumbnail = cleanUrl(thumbMatch[1]);
 
     // Extract video URLs from embed
-    const videoPatterns = [
-      /video_url["\s:=]+["']([^"']+)["']/gi,
-      /"video_url"\s*:\s*"([^"]+)"/gi,
-      /<video[^>]+src="([^"]+)"/gi,
-      /data-video-url="([^"]+)"/gi,
-      /"url"\s*:\s*"(https?:\/\/[^"]*\.mp4[^"]*)"/gi,
-    ];
-    for (const regex of videoPatterns) {
+    for (const regex of embedPageVideoPatterns) {
       let m;
       while ((m = regex.exec(html)) !== null) {
         const vUrl = cleanUrl(m[1]);
@@ -298,13 +373,8 @@ async function tryEmbedPage(shortcode) {
     }
 
     // Extract image URLs from embed
-    const imgPatterns = [
-      /<img[^>]+src="([^"]+)"/gi,
-      /"display_url"\s*:\s*"([^"]+)"/gi,
-      /data-src="([^"]+)"/gi,
-    ];
     const seenImgUrls = new Set();
-    for (const regex of imgPatterns) {
+    for (const regex of embedPageImgPatterns) {
       let m;
       while ((m = regex.exec(html)) !== null) {
         const imgUrl = cleanUrl(m[1]);
@@ -317,13 +387,8 @@ async function tryEmbedPage(shortcode) {
     }
 
     // Try to extract JSON data from embed
-    const jsonDataPatterns = [
-      /window\.__additionalDataLoaded\s*\(\s*['"][^'"]*['"]\s*,\s*(\{[\s\S]*?\})\s*\)\s*;/,
-      /window\._sharedData\s*=\s*(\{[\s\S]*?\})\s*;/,
-      /"shortcode_media"\s*:\s*(\{[\s\S]*?\})\s*[,}]/,
-    ];
     const embedVideoVersions = [];
-    for (const pattern of jsonDataPatterns) {
+    for (const pattern of embedPageJsonDataPatterns) {
       const dataMatch = html.match(pattern);
       if (dataMatch) {
         try {
@@ -659,6 +724,15 @@ async function downloadInstagramFile(fileUrl, outputPath) {
   } catch (err) {
     throw err instanceof AppError ? err : new AppError(`Failed to download Instagram media: ${err.message}`, 500);
   }
+}
+
+function dedupeUrls(urls) {
+  const seen = new Set();
+  return urls.filter((u) => {
+    if (!u || seen.has(u)) return false;
+    seen.add(u);
+    return true;
+  });
 }
 
 module.exports = { getInstagramInfo, downloadInstagramFile, parseShortcode };

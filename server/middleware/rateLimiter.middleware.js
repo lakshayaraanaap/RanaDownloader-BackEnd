@@ -21,8 +21,8 @@ const generalLimiter = rateLimit({
  * behind proxies that share one IP) can raise it without code changes.
  */
 const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: Number.parseInt(process.env.AUTH_RATE_LIMIT_MAX, 10) || 15,
+  windowMs: env.RATE_LIMIT_WINDOW_MS,
+  max: Number.parseInt(env.AUTH_RATE_LIMIT_MAX, 10) || 15,
   message: {
     success: false,
     message: "Too many authentication attempts, please try again after 15 minutes.",
@@ -35,8 +35,8 @@ const authLimiter = rateLimit({
  * Limiter for /api/analyze — every request spawns a yt-dlp/Puppeteer job.
  */
 const analyzeLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 40,
+  windowMs: env.RATE_LIMIT_WINDOW_MS,
+  max: Number.parseInt(env.ANALYZE_RATE_LIMIT_MAX, 10) || 40,
   message: {
     success: false,
     message: "Too many analysis requests, please wait a moment and try again.",
@@ -50,8 +50,8 @@ const analyzeLimiter = rateLimit({
  * run ffmpeg merges server-side.
  */
 const downloadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 30,
+  windowMs: env.RATE_LIMIT_WINDOW_MS,
+  max: Number.parseInt(env.DOWNLOAD_RATE_LIMIT_MAX, 10) || 30,
   message: {
     success: false,
     message: "Too many download requests, please wait a moment and try again.",
@@ -66,7 +66,7 @@ const downloadLimiter = rateLimit({
  */
 const contactLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: Number.parseInt(process.env.CONTACT_RATE_LIMIT_MAX, 10) || 5,
+  max: Number.parseInt(env.CONTACT_RATE_LIMIT_MAX, 10) || 5,
   message: {
     success: false,
     message: "Too many messages sent. Please try again later.",

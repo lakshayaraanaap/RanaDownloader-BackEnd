@@ -1,26 +1,66 @@
-﻿const { AppError } = require("../utils/errorFormatter");
+const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const { ssrfText, ssrfHead } = require("../utils/safeHttp");
 
+// Pre-compile regex patterns for better performance
+const decodeHtmlEntitiesRegex = {
+  amp: /&/g,
+  quot: /"/g,
+  apos: /&#039;/g,
+  lt: /</g,
+  gt: />/g,
+  xapos: /'/g,
+  xfsl: /&#x2F;/g,
+  apos2: /'/g
+};
+
 function decodeHtmlEntities(str) {
   if (!str) return str;
-  return str.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#039;/g, "'")
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#x27;/g, "'")
-    .replace(/&#x2F;/g, "/").replace(/&#39;/g, "'");
+  return str
+    .replace(decodeHtmlEntitiesRegex.amp, "&")
+    .replace(decodeHtmlEntitiesRegex.quot, '"')
+    .replace(decodeHtmlEntitiesRegex.apos, "'")
+    .replace(decodeHtmlEntitiesRegex.lt, "<")
+    .replace(decodeHtmlEntitiesRegex.gt, ">")
+    .replace(decodeHtmlEntitiesRegex.xapos, "'")
+    .replace(decodeHtmlEntitiesRegex.xfsl, "/")
+    .replace(decodeHtmlEntitiesRegex.apos2, "'");
 }
 
 function cleanUrl(url) {
   if (!url) return url;
-  return decodeHtmlEntities(url).replace(/\\\//g, "/").replace(/\\u0026/g, "&").replace(/\\/g, "");
+  // Pre-compile the regex patterns used in cleanUrl
+  const cleanUrlRegex = {
+    backslashSlash: /\\\//g,
+    unicodeAmp: /\\u0026/g,
+    backslash: /\\/g
+  };
+  return decodeHtmlEntities(url)
+    .replace(cleanUrlRegex.backslashSlash, "/")
+    .replace(cleanUrlRegex.unicodeAmp, "&")
+    .replace(cleanUrlRegex.backslash, "");
 }
 
-function extractMetaContent(html, property) {
-  const patterns = [
+// Pre-compile regex patterns for extractMetaContent
+function createMetaContentPatterns(property) {
+  return [
     new RegExp(`<meta[^>]+property=["']${property}["'][^>]+content=["']([^"']+)["']`, "i"),
     new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${property}["']`, "i"),
     new RegExp(`<meta[^>]+name=["']${property}["'][^>]+content=["']([^"']+)["']`, "i"),
     new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+name=["']${property}["']`, "i"),
   ];
+}
+
+// Cache for meta content patterns to avoid recreating them for the same property
+const metaContentPatternCache = new Map();
+
+function extractMetaContent(html, property) {
+  // Get or create patterns for this property
+  if (!metaContentPatternCache.has(property)) {
+    metaContentPatternCache.set(property, createMetaContentPatterns(property));
+  }
+  const patterns = metaContentPatternCache.get(property);
+
   for (const regex of patterns) {
     const match = html.match(regex);
     if (match) return cleanUrl(match[1]);
@@ -345,9 +385,17 @@ async function getFacebookInfo(url) {
       itag: `vid_${i}`,
       quality: qualityLabel,
       label: displayLabel,
-      ext: "mp4", size: sz, contentLength: v.size || 0,
-      fps: null, vcodec: "h264", acodec: "aac", abr: null, audio_channels: 2,
-      type: "video+audio", mediaType: "video", _directUrl: v.url,
+      ext: "mp4",
+      size: sz,
+      contentLength: v.size || 0,
+      fps: null,
+      vcodec: "h264",
+      acodec: "aac",
+      abr: null,
+      audio_channels: 2,
+      type: "video+audio",
+      mediaType: "video",
+      _directUrl: v.url,
     };
   });
 

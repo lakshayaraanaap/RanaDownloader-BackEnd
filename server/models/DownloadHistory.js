@@ -7,7 +7,6 @@ const downloadHistorySchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
-      index: true,
     },
     originalUrl: {
       type: String,

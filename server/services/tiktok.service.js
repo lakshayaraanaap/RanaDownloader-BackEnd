@@ -3,17 +3,31 @@ const { promisify } = require("util");
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const { ssrfBuffer } = require("../utils/safeHttp");
+const LRUCache = require("lru-cache").LRUCache;
 
 const execFileAsync = promisify(execFile);
 
-// TikTok blocks this network entirely (ISP-level), so metadata is fetched via
-// the public tikwm.com API which also resolves region-locked CDN links.
-// It returns direct, unwatermarked MP4s that are openly fetchable.
-// tikwm.com's free tier allows only 1 request/second and answers with
-// code -1 / "Free Api Limit" — wait briefly and retry instead of failing.
+// Pre-compile regex patterns for better performance
 const RATE_LIMIT_RE = /free api limit|rate limit|1 request\/second/i;
+const HLS_REGEX = /m3u8/i;
+
+// Cache for tikwm.com API responses (LRU cache with 100 entries, TTL of 1 minute)
+const tikwmApiCache = new LRUCache({
+  max: 100,
+  ttl: 60 * 1000 // 1 minute
+});
 
 async function apiGet(url) {
+  // Create cache key from the TikTok URL
+  const cacheKey = url;
+  const cached = tikwmApiCache.get(cacheKey);
+  if (cached !== undefined) {
+    if (cached instanceof Error) {
+      throw cached;
+    }
+    return cached;
+  }
+
   let lastError;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) {
@@ -39,6 +53,8 @@ async function apiGet(url) {
       continue;
     }
     if (j.code === 0 && j.data) {
+      // Cache successful result
+      tikwmApiCache.set(cacheKey, j.data);
       return j.data;
     }
     lastError = new AppError(
@@ -46,10 +62,14 @@ async function apiGet(url) {
       RATE_LIMIT_RE.test(j.msg || "") ? 429 : 400
     );
     if (!RATE_LIMIT_RE.test(j.msg || "")) {
+      // Cache non-rate-limit errors (to avoid repeated failed requests for the same reason)
+      tikwmApiCache.set(cacheKey, lastError);
       throw lastError;
     }
     logger.info(`TikTok API rate-limited, retrying (attempt ${attempt + 1}/3)`);
   }
+  // Cache the last error (rate limit after retries)
+  tikwmApiCache.set(cacheKey, lastError);
   throw lastError;
 }
 
@@ -81,7 +101,7 @@ async function getTikTokInfoViaYtDlp(url) {
   for (const f of info.formats || []) {
     if (!f.url) continue;
     const isProgressiveMp4 = f.ext === "mp4" && f.vcodec !== "none" && f.acodec !== "none";
-    const isHls = /m3u8/.test(f.protocol || "");
+    const isHls = HLS_REGEX.test(f.protocol || "");
     if (!isProgressiveMp4 && !isHls) continue;
     const h = f.height || null;
     const key = `${h}|${f.format_id}`;
@@ -245,8 +265,6 @@ async function getTikTokInfo(url) {
       acodec: "mp3",
       abr: null,
       audio_channels: 2,
-      type: "audio",
-      mediaType: "audio",
       thumbnail: cover,
       _directUrl: abs(data.music),
       _largeUrl: abs(data.music),

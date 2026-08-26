@@ -15,7 +15,6 @@ function isPrivateIp(ip) {
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split(".").map(Number);
     if (a === 0 || a === 10 || a === 127) return true; // this-network, private, loopback
-    if (a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true; // link-local incl. 169.254.169.254 metadata
     if (a === 172 && b >= 16 && b <= 31) return true; // private
     if (a === 192 && b === 168) return true; // private
@@ -105,4 +104,31 @@ function isLoopbackIp(ip) {
   return ip === "127.0.0.1" || ip === "::1";
 }
 
-module.exports = { assertPublicHttpUrl, isPrivateIp };
+/**
+ * A connect-time `lookup` hook for http/https.request(). assertPublicHttpUrl()
+ * resolves DNS before the request, but the HTTP client would resolve again —
+ * a rebinding DNS server could answer the second query with a private IP.
+ * This hook validates every address the client actually connects to.
+ */
+function makeGuardedLookup() {
+  return function guardedLookup(hostname, options, callback) {
+    dns.lookup(hostname, { all: true, verbatim: true }, (err, records) => {
+      if (err) return callback(err);
+      const allowLoopback = allowTestLoopback();
+      for (const record of records) {
+        if (isPrivateIp(record.address) && !(allowLoopback && isLoopbackIp(record.address))) {
+          return callback(new AppError("Blocked media URL host", 400));
+        }
+      }
+      const family = options?.family || 0;
+      const pick =
+        (family ? records.find((r) => r.family === family) : null) ||
+        records[0] ||
+        null;
+      if (!pick) return callback(new Error(`Could not resolve ${hostname}`));
+      callback(null, pick.address, pick.family);
+    });
+  };
+}
+
+module.exports = { assertPublicHttpUrl, isPrivateIp, makeGuardedLookup };

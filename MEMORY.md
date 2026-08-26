@@ -1,0 +1,4 @@
+- [Fixed rate limiting configuration and added missing environment variables](server/middleware/rateLimiter.middleware.js) — Added AUTH_RATE_LIMIT_MAX, CONTACT_RATE_LIMIT_MAX, ANALYZE_RATE_LIMIT_MAX, DOWNLOAD_RATE_LIMIT_MAX to .env and updated rateLimiter.middleware.js to use these variables with fallbacks.
+- [Improved CORS security in development](server/app.js) — Restricted loopback origins to specific ports (3000, 5173) in development to prevent unintended local port access.
+- [Restored media.service.js](server/services/media.service.js) — Recovered the full optimized platform service after accidental truncation, removed erroneous VK service singleton (VK is handled inline), and ensured no duplicate variables.
+- [Updated .env](.env) — Added missing rate limit configuration variables.

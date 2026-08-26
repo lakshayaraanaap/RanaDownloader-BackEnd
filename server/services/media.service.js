@@ -1,4 +1,4 @@
-﻿const fs = require("fs");
+const fs = require("fs");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { AppError } = require("../utils/errorFormatter");
@@ -14,6 +14,50 @@ const DownloadHistory = require("../models/DownloadHistory");
 const logger = require("../utils/logger");
 
 const execFileAsync = promisify(execFile);
+const LRUCache = require("lru-cache").LRUCache;
+
+// Metadata cache. yt-dlp info payloads can be hundreds of KB each, so the
+// entry count is capped to keep worst-case retained memory bounded on
+// small Render instances (TTL 1 hour).
+const metadataCache = new LRUCache({
+  max: 200,
+  ttl: 1000 * 60 * 60 // 1 hour
+});
+
+// Cache for platform-specific download flags (base flags + auth flags + common additions)
+const platformDlFlagsCache = new LRUCache({ max: 20 });
+
+function getPlatformDlFlags(platformKey) {
+  const cached = platformDlFlagsCache.get(platformKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let flags;
+  if (platformKey === "VK") {
+    flags = BASE_FLAGS_NO_JRUNTIMES.slice(); // Clone the array
+  } else {
+    flags = BASE_FLAGS.slice(); // Clone the array
+  }
+
+  // Add auth flags (cached)
+  flags.push(...getAuthFlags());
+
+  // Add common additions for yt-dlp download
+  flags.push("--concurrent-fragments", "4", "--no-mtime");
+
+  // YouTube specific args
+  if (platformKey === "YOUTUBE") {
+    flags.push("--extractor-args", "youtube:player_client=web_embedded");
+  }
+
+  platformDlFlagsCache.set(platformKey, flags);
+  return flags;
+}
+
+// Pre-computed paths
+const path = require("path");
+const UPLOADS_DIR = path.join(__dirname, "..", "uploads");
 
 // yt-dlp base flags. "--ffmpeg-location" is only passed when FFMPEG_PATH is
 // configured; otherwise yt-dlp resolves ffmpeg from the system PATH.
@@ -25,12 +69,41 @@ const BASE_FLAGS = [
   ...(require("../config/env").FFMPEG_PATH ? ["--ffmpeg-location", require("../config/env").FFMPEG_PATH] : []),
 ];
 
-// Forcing yt-dlp onto the Node JS runtime makes VK's extractor return zero
-// formats — its player challenge only solves under the default runtime.
-// Datacenter deployments (Render) get bot-gated by YouTube/Instagram/VK;
-// a logged-in cookies.txt (YTDLP_COOKIES_FILE) and optional proxy resolve it.
+// Pre-computed BASE_FLAGS without --js-runtimes for VK platform
+const BASE_FLAGS_NO_JRUNTIMES = (() => {
+  const flags = [];
+  for (let i = 0; i < BASE_FLAGS.length; i++) {
+    if (BASE_FLAGS[i] === "--js-runtimes") { i++; continue; }
+    flags.push(BASE_FLAGS[i]);
+  }
+  return flags;
+})();
+
+// Lighter weight flags for metadata extraction (no need for ffmpeg location)
+const BASE_FLAGS_METADATA = [
+  "--js-runtimes", "node",
+  // We still need remote components for YouTube challenges in some cases
+  ...(process.env.YTDLP_REMOTE_COMPONENTS === "off" ? [] : ["--remote-components", "ejs:github"]),
+];
+
+// Pre-computed BASE_FLAGS_METADATA without --js-runtimes for VK platform
+const BASE_FLAGS_METADATA_NO_JRUNTIMES = (() => {
+  const flags = [];
+  for (let i = 0; i < BASE_FLAGS_METADATA.length; i++) {
+    if (BASE_FLAGS_METADATA[i] === "--js-runtimes") { i++; continue; }
+    flags.push(BASE_FLAGS_METADATA[i]);
+  }
+  return flags;
+})();
+
+// Auth flags - cached since env vars don't change at runtime
+let authFlagsCache = null;
 let warnedCookiesMissing = false;
-function authFlags() {
+function getAuthFlags() {
+  if (authFlagsCache !== null) {
+    return authFlagsCache;
+  }
+
   const env = require("../config/env");
   const out = [];
   if (env.YTDLP_COOKIES_FILE) {
@@ -42,30 +115,46 @@ function authFlags() {
     }
   }
   if (env.YTDLP_PROXY) out.push("--proxy", env.YTDLP_PROXY);
+
+  authFlagsCache = out;
   return out;
 }
 
-function baseFlagsFor(platformKey) {
-  const flags = [];
-  if (platformKey === "VK") {
-    for (let i = 0; i < BASE_FLAGS.length; i++) {
-      if (BASE_FLAGS[i] === "--js-runtimes") { i++; continue; }
-      flags.push(BASE_FLAGS[i]);
+// Platform service singletons to avoid repeated requires
+const serviceSingletons = {};
+function getService(serviceName) {
+  if (!serviceSingletons[serviceName]) {
+    switch(serviceName) {
+      case 'twitter': serviceSingletons[serviceName] = require("./twitter.service"); break;
+      case 'pinterest': serviceSingletons[serviceName] = require("./pinterest.service"); break;
+      case 'snapchat': serviceSingletons[serviceName] = require("./snapchat.service"); break;
+      case 'linkedin': serviceSingletons[serviceName] = require("./linkedin.service"); break;
+      case 'threads': serviceSingletons[serviceName] = require("./threads.service"); break;
+      case 'instagram': serviceSingletons[serviceName] = require("./instagram.service"); break;
+      case 'facebook': serviceSingletons[serviceName] = require("./facebook.service"); break;
+      case 'reddit': serviceSingletons[serviceName] = require("./reddit.service"); break;
+      case 'tiktok': serviceSingletons[serviceName] = require("./tiktok.service"); break;
+      case 'rumble': serviceSingletons[serviceName] = require("./rumble.service"); break;
+      case 'dailymotion': serviceSingletons[serviceName] = require("./dailymotion.service"); break;
+      case 'bluesky': serviceSingletons[serviceName] = require("./bluesky.service"); break;
+      default: serviceSingletons[serviceName] = null;
     }
-  } else {
-    flags.push(...BASE_FLAGS);
   }
-  flags.push(...authFlags());
-  return flags;
+  return serviceSingletons[serviceName];
 }
 
-function getDlFlags(url, platformKey) {
-  const flags = [...baseFlagsFor(platformKey), "--concurrent-fragments", "4", "--no-mtime"];
-  if (platformKey === "YOUTUBE") {
-    flags.push("--extractor-args", "youtube:player_client=web_embedded");
-  }
-  return flags;
+// Platform-level cached getDlFlags results to avoid recomputation
+// Flags depend only on platform, not specific URL
+function getCachedDlFlags(url, platformKey) {
+  return getPlatformDlFlags(platformKey);
 }
+
+// Forcing yt-dlp onto the Node JS runtime makes VK's extractor return zero
+// formats — its player challenge only solves under the default runtime.
+// Datacenter deployments (Render) get bot-gated by YouTube/Instagram/VK;
+// a logged-in cookies.txt (YTDLP_COOKIES_FILE) and optional proxy resolve it.
+
+// baseFlagsFor and getDlFlags functions removed - functionality moved to getPlatformDlFlags
 
 
 // Vimeo's web client now requires login for yt-dlp; the embed/player client
@@ -117,13 +206,22 @@ function normalizeVkUrl(rawUrl) {
 
 function parseYtDlpJson(stdout) {
   // yt-dlp normally prints a single compact JSON object, but some pages
-  // (e.g. rumble.com/shorts/�) emit multiple newline-separated entries.
-  // Parse line-by-line and return the last valid object instead of failing.
-  const lines = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
+  // (e.g. rumble.com/shorts/…) emit multiple newline-separated entries.
+  // Try parsing the entire output first (common case), then fall back to line-by-line.
+  const trimmed = stdout.trim();
+  if (trimmed) {
     try {
-      return JSON.parse(lines[i]);
-    } catch {}
+      return JSON.parse(trimmed);
+    } catch (err) {
+      // If parsing fails, try line-by-line from the end
+      const lines = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        try {
+          return JSON.parse(lines[i]);
+        } catch {}
+      }
+      throw err; // Re-throw the original error if all attempts fail
+    }
   }
   throw new AppError("Could not parse yt-dlp output.", 500);
 }
@@ -146,7 +244,7 @@ async function fetchRumbleThumb(pageUrl) {
     const m =
       html.match(/<meta[^>]+(?:property|name)=["']?og:image["']?[^>]+content=["']?([^"'\s>]+)["']?/i) ||
       html.match(/<meta[^>]+content=["']?([^"'\s>]+)["']?[^>]+(?:property|name)=["']?og:image["']?/i);
-    return m ? m[1].replace(/&amp;/g, "&") : null;
+    return m ? m[1].replace(/&/g, "&") : null;
 }
 
 // YouTube answers datacenter IPs (Render/Vercel/AWS) with a "confirm you're
@@ -162,7 +260,24 @@ function isYoutubeBotBlock(stderr) {
 }
 
 async function ytDlpGetInfo(url, platformKey) {
-  const flags = [...baseFlagsFor(platformKey)];
+  // Check cache first
+  const cacheKey = `${url}:${platformKey}`;
+  const cached = metadataCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  // Get base flags for this platform using precomputed values for metadata extraction
+  let flags;
+  if (platformKey === "VK") {
+    // For VK metadata extraction, we need to skip --js-runtimes flag
+    flags = BASE_FLAGS_METADATA_NO_JRUNTIMES.slice(); // Clone the array
+  } else {
+    flags = BASE_FLAGS_METADATA.slice(); // Clone the array
+  }
+
+  // Add auth flags (cookies, proxy) - using cached version
+  flags.push(...getAuthFlags());
 
   try {
     const { stdout } = await execFileAsync("yt-dlp", [
@@ -174,7 +289,10 @@ async function ytDlpGetInfo(url, platformKey) {
       url,
     ], { timeout: 45000, maxBuffer: 10 * 1024 * 1024 });
 
-    return parseYtDlpJson(stdout);
+    const result = parseYtDlpJson(stdout);
+    // Cache the result
+    metadataCache.set(cacheKey, result);
+    return result;
   } catch (err) {
     if (platformKey !== "YOUTUBE" || !isYoutubeBotBlock(err.stderr || err.message)) {
       throw err;
@@ -191,7 +309,10 @@ async function ytDlpGetInfo(url, platformKey) {
           "--no-playlist",
           url,
         ], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
-        return parseYtDlpJson(stdout);
+        const result = parseYtDlpJson(stdout);
+        // Cache the result from retry as well
+        metadataCache.set(cacheKey, result);
+        return result;
       } catch (retryErr) {
         if (i === YOUTUBE_BOT_RETRY_LADDER.length - 1 || !isYoutubeBotBlock(retryErr.stderr || retryErr.message)) {
           throw retryErr;
@@ -442,7 +563,9 @@ async function fetchMetadata(url) {
   if (platformKey === "FACEBOOK") {
     const { getFacebookInfo } = require("./facebook.service");
     let info = null;
-    // yt-dlp Facebook is intermittent ("Cannot parse data") � retry once
+    let fbResult = null;
+
+    // Try yt-dlp first (with retries — "Cannot parse data" is intermittent)
     for (let attempt = 0; attempt < 2 && !info; attempt++) {
       try {
         info = await ytDlpGetInfo(url, platformKey);
@@ -452,14 +575,14 @@ async function fetchMetadata(url) {
     }
     if (!info) {
       logger.info("Facebook yt-dlp failed, trying custom scraper");
-    }
-
-    let fbResult = null;
-    if (!info) {
+      // Photo posts and login-walled videos are only reachable via the
+      // HTTP/Puppeteer scraper; bound it so analyze stays responsive.
       try {
         fbResult = await Promise.race([
           getFacebookInfo(url),
-          new Promise((_, reject) => setTimeout(() => reject(new AppError("Facebook scraping timed out (60s) — try again", 400)), 60000)),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new AppError("Facebook scraping timed out (60s) - try again", 400)), 60000)
+          ),
         ]);
       } catch (err) {
         logger.info(`Facebook custom scraper failed: ${err.message}`);
@@ -797,8 +920,17 @@ const analyzeUrl = async (userId, url) => {
 };
 
 const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
-  if (!isValidUrl(url)) {
-    throw new AppError("Invalid URL provided", 400);
+  // Extract platformKey from extra if provided (to avoid redetection)
+  let platformKey = extra.platformKey;
+  const isPlatformProvided = !!platformKey;
+
+  // Validate URL if not already validated
+  if (!extra._urlValidated) {
+    if (!isValidUrl(url)) {
+      throw new AppError("Invalid URL provided", 400);
+    }
+    // Mark as validated to avoid re-validation
+    extra._urlValidated = true;
   }
 
   // A pre-resolved CDN URL may be supplied by the caller (POST /api/download
@@ -807,30 +939,41 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     await assertPublicHttpUrl(extra.mediaUrl);
   }
 
-  const platformKey = detectPlatform(url);
-  if (!platformKey) {
-    throw new AppError(
-      "Unsupported platform. Supported: YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads, Snapchat, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble, Bluesky",
-      400
-    );
+  // Detect platform if not provided
+  if (!isPlatformProvided) {
+    platformKey = detectPlatform(url);
+    if (!platformKey) {
+      throw new AppError(
+        "Unsupported platform. Supported: YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble, Bluesky",
+        400
+      );
+    }
   }
-  if (platformKey === "VIMEO") url = toVimeoPlayerUrl(url);
-  if (platformKey === "VK") url = normalizeVkUrl(url);
 
-  const path = require("path");
-  const fs = require("fs");
-
-  const outputDir = path.join(__dirname, "..", "uploads");
-  if (!fs.existsSync(outputDir)) {
-    fs.mkdirSync(outputDir, { recursive: true });
+  // Normalize URL for specific platforms if not already normalized
+  if (!extra._urlNormalized) {
+    if (platformKey === "VIMEO") url = toVimeoPlayerUrl(url);
+    if (platformKey === "VK") url = normalizeVkUrl(url);
+    // Mark as normalized to avoid re-normalization
+    extra._urlNormalized = true;
   }
+
+  // Use pre-computed uploads directory
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+
+  // Use cached metadata if provided (from analyze step)
+  const metadata = extra.metadata;
 
   const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
   // Direct download for Twitter (bypass yt-dlp)
   if (platformKey === "TWITTER") {
-    const { getTwitterInfo, downloadTwitterFile } = require("./twitter.service");
-    const twitterInfo = await getTwitterInfo(url);
+    const twitterService = getService('twitter');
+    const { getTwitterInfo, downloadTwitterFile } = twitterService;
+    // Use cached metadata if available, otherwise fetch fresh
+    const twitterInfo = metadata && metadata.platformKey === "TWITTER" ? metadata : await getTwitterInfo(url);
 
     // Handle audio download: pull the muxed MP4 then extract audio via ffmpeg
     if (mode === "audio") {
@@ -838,11 +981,12 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       if (!matchedFormat || !matchedFormat._directUrl) {
         throw new AppError("No audio found in this tweet. It may not contain native video.", 400);
       }
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
-      const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
       try {
         await downloadTwitterFile(matchedFormat._directUrl, tmpVideo);
-        const { extractSnapchatAudio } = require("./snapchat.service");
+        const snapchatService = getService('snapchat');
+        const { extractSnapchatAudio } = snapchatService;
         await extractSnapchatAudio(tmpVideo, outputPath);
       } catch (err) {
         try { fs.unlinkSync(tmpVideo); } catch {}
@@ -864,7 +1008,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       if (!matchedFormat || !matchedFormat._directUrl) {
         throw new AppError("Could not find a matching image for this tweet", 400);
       }
-      const outputPath = path.join(outputDir, `dl_${uid}.jpg`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.jpg`);
       logger.info(`Twitter image download: ${matchedFormat._directUrl.substring(0, 120)}...`);
       await downloadTwitterFile(matchedFormat._directUrl, outputPath);
       return {
@@ -880,7 +1024,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     if (!matchedFormat || !matchedFormat._directUrl) {
       throw new AppError("Could not find a matching video format for this tweet", 400);
     }
-    const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+    const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
     logger.info(`Twitter video download: ${matchedFormat._directUrl.substring(0, 120)}...`);
     await downloadTwitterFile(matchedFormat._directUrl, outputPath);
     return {
@@ -893,14 +1037,16 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
 
   // Direct download for Reddit (browser-scraped muxed MP4 / HLS / images)
   if (platformKey === "REDDIT") {
-    const { getRedditInfo, downloadRedditVideo, downloadRedditImage } = require("./reddit.service");
-    const redditInfo = await getRedditInfo(url);
+    const redditService = getService('reddit');
+    const { getRedditInfo, downloadRedditVideo, downloadRedditImage } = redditService;
+    // Use cached metadata if available, otherwise fetch fresh
+    const redditInfo = metadata && metadata.platformKey === "REDDIT" ? metadata : await getRedditInfo(url);
 
     if (mode === "image" && redditInfo.images && redditInfo.images.length > 0) {
       const matchedImage = redditInfo.images.find((f) => f.quality === quality) || redditInfo.images[0];
       if (!matchedImage?._directUrl) throw new AppError("Could not find a matching image for this Reddit post", 400);
       const ext = matchedImage.ext || "jpg";
-      const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
       await downloadRedditImage(matchedImage._directUrl, outputPath);
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
     }
@@ -908,8 +1054,8 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     if (mode === "audio") {
       const matchedAudio = redditInfo.audioFormats[0];
       if (!matchedAudio?._directUrl) throw new AppError("No audio found in this Reddit post", 400);
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.${matchedAudio._directUrl.includes(".m3u8") ? "mp4" : "m4a"}`);
-      const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.${matchedAudio._directUrl.includes(".m3u8") ? "mp4" : "m4a"}`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
       try {
         await downloadRedditVideo(matchedAudio._directUrl, null, tmpVideo);
         const { extractSnapchatAudio } = require("./snapchat.service");
@@ -929,21 +1075,23 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     const matchedFormat = redditInfo.formats.find((f) => f.quality === quality) || redditInfo.formats[0];
     const directUrl = matchedFormat._directUrl || matchedFormat._baseVideoUrl;
     if (!directUrl) throw new AppError("Could not find a matching video format for this Reddit post", 400);
-    const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+    const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
     await downloadRedditVideo(directUrl, matchedFormat._baseAudioUrl, outputPath);
     return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
   }
 
   // Direct download for LinkedIn (bypass yt-dlp for lnkd.in and --y1c URLs)
   if (platformKey === "LINKEDIN") {
-    const { getLinkedInInfo, downloadLinkedInFile } = require("./linkedin.service");
-    const linkedinInfo = await getLinkedInInfo(url);
+    const linkedinService = getService('linkedin');
+    const { getLinkedInInfo, downloadLinkedInFile } = linkedinService;
+    // Use cached metadata if available, otherwise fetch fresh
+    const linkedinInfo = metadata && metadata.platformKey === "LINKEDIN" ? metadata : await getLinkedInInfo(url);
 
     if (mode === "image" && linkedinInfo.images && linkedinInfo.images.length > 0) {
       const matchedImage = linkedinInfo.images.find((f) => f.quality === quality) || linkedinInfo.images[0];
       if (!matchedImage?._directUrl) throw new AppError("Could not find a matching image for this LinkedIn post", 400);
       const ext = matchedImage.ext || "jpg";
-      const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
       await downloadLinkedInFile(matchedImage._directUrl, outputPath);
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
     }
@@ -953,14 +1101,15 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     }
     const matchedFormat = linkedinInfo.formats.find((f) => f.quality === quality) || linkedinInfo.formats[0];
     if (!matchedFormat?._directUrl) throw new AppError("Could not find a matching video format for this LinkedIn post", 400);
-    const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+    const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
     await downloadLinkedInFile(matchedFormat._directUrl, outputPath);
     return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
   }
 
   // Snapchat: Puppeteer-scraped direct download (video / image / audio-extract)
   if (platformKey === "SNAPCHAT") {
-    const { getSnapchatInfo, downloadSnapchatFile, extractSnapchatAudio } = require("./snapchat.service");
+    const snapchatService = getService('snapchat');
+    const { getSnapchatInfo, downloadSnapchatFile, extractSnapchatAudio } = snapchatService;
 
     // Pre-verified media URL from the analyze step � download EXACTLY the video
     // the user clicked (no re-scrape, so no risk of picking a different snap).
@@ -976,7 +1125,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
 
     if (mode === "video" && directMediaUrl) {
       const { downloadSnapchatHls, removeSnapchatLogo } = require("./snapchat.service");
-      const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
       if (directMediaUrl.includes(".m3u8")) {
         await downloadSnapchatHls(directMediaUrl, outputPath, directCookies);
         await removeSnapchatLogo(outputPath, outputPath);
@@ -993,7 +1142,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       const matchedImage = snapInfo.images.find((f) => f.quality === quality) || snapInfo.images[0];
       if (!matchedImage?._directUrl) throw new AppError("No matching image found on this Snapchat page", 400);
       const ext = matchedImage.ext || "jpg";
-      const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
       await downloadSnapchatFile(matchedImage._directUrl, outputPath);
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
     }
@@ -1001,8 +1150,8 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     if (mode === "audio") {
       const matchedAudio = snapInfo.audioFormats[0];
       if (!matchedAudio?._directUrl) throw new AppError("No audio found on this Snapchat page", 400);
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
-      const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
       try {
         if (matchedAudio._directUrl.includes(".m3u8")) {
           const { downloadSnapchatHls } = require("./snapchat.service");
@@ -1022,7 +1171,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
 
     const matchedFormat = snapInfo.formats.find((f) => f.quality.toLowerCase() === String(quality).toLowerCase()) || snapInfo.formats[0];
     if (!matchedFormat?._directUrl) throw new AppError("No video found on this Snapchat page", 400);
-    const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+    const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
     if (matchedFormat._directUrl.includes(".m3u8")) {
       const { downloadSnapchatHls, removeSnapchatLogo } = require("./snapchat.service");
       await downloadSnapchatHls(matchedFormat._directUrl, outputPath, snapInfo._cookies);
@@ -1039,6 +1188,9 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
   // generic flow below) or the browser extractor (_directUrl + optional
   // _hls). Route each to its matching downloader.
   if (platformKey === "RUMBLE") {
+    const rumbleService = getService('rumble');
+    const snapchatService = getService('snapchat');
+    const { extractSnapchatAudio } = snapchatService;
     const info = await fetchMetadata(url);
     const pool =
       mode === "audio" ? info.audioFormats || [] :
@@ -1048,14 +1200,13 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     if (!hasDirectUrls && mode !== "image") {
       // yt-dlp saw the site this time — let the generic yt-dlp flow handle it.
     } else {
-      const { downloadRumbleMedia, downloadRumbleFile } = require("./rumble.service");
-      const { extractSnapchatAudio } = require("./snapchat.service");
+      const { downloadRumbleMedia, downloadRumbleFile } = rumbleService;
       const matchedFormat = pool.find((f) => String(f.quality).toLowerCase() === String(quality).toLowerCase()) || pool[0];
       if (!matchedFormat?._directUrl) throw new AppError("No downloadable media found on this Rumble page", 400);
 
       if (mode === "image") {
         const ext = matchedFormat.ext || "jpg";
-        const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
         await downloadRumbleFile(matchedFormat._directUrl, outputPath);
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
       }
@@ -1063,8 +1214,8 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       if (mode === "audio") {
         const sourceFormat = info.formats[0];
         if (!sourceFormat?._directUrl) throw new AppError("No audio found in this Rumble video", 400);
-        const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
-        const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+        const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
         try {
           await downloadRumbleMedia(sourceFormat, tmpVideo);
           await extractSnapchatAudio(tmpVideo, outputPath);
@@ -1077,7 +1228,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
       }
 
-      const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
       await downloadRumbleMedia(matchedFormat, outputPath);
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
     }
@@ -1087,6 +1238,9 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
   // them (it never saw the streams), so handle them with ffmpeg/HTTP here.
   // When yt-dlp analysis worked normally, fall through to the generic flow.
   if (platformKey === "VK") {
+    const rumbleService = getService('rumble');
+    const snapchatService = getService('snapchat');
+    const { extractSnapchatAudio } = snapchatService;
     const info = await fetchMetadata(url);
     if (!info || !info._vkBrowserFallback) {
       // Normal yt-dlp path handles these — continue below.
@@ -1098,17 +1252,16 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       const matched = pool.find((f) => f.quality === quality) || pool[0];
       if (!matched?._directUrl) throw new AppError("No downloadable media found for this VK video", 400);
 
-      const { downloadRumbleHls, downloadRumbleFile } = require("./rumble.service");
-      const { extractSnapchatAudio } = require("./snapchat.service");
+      const { downloadRumbleHls, downloadRumbleFile } = rumbleService;
 
       // Progressive MP4 → plain HTTP; HLS → ffmpeg remux
       if (mode !== "audio" && !matched._hls) {
-        const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
         await downloadRumbleFile(matched._directUrl, outputPath);
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
       }
 
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
       try {
         if (matched._hls) {
           await downloadRumbleHls(matched._directUrl, tmpVideo);
@@ -1120,7 +1273,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         throw err;
       }
       if (mode === "audio") {
-        const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
         try {
           await extractSnapchatAudio(tmpVideo, outputPath);
         } catch (err) {
@@ -1139,6 +1292,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
   // and carry _directUrl (+ _hls for HLS variants) — yt-dlp never saw them, so
   // handle them here. When yt-dlp analysis worked normally, fall through.
   if (platformKey === "DAILYMOTION") {
+    const dailymotionService = getService('dailymotion');
     const info = await fetchMetadata(url);
     if (!info || !info._dmFallback) {
       // Normal yt-dlp path handles these — continue below.
@@ -1151,24 +1305,24 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         (mode === "image" ? pool[0] : pool.find((f) => !f._hls) || pool[0]);
       if (!matched?._directUrl) throw new AppError("No downloadable media found for this Dailymotion video", 400);
 
-      const { downloadDailymotionHls, downloadDailymotionFile } = require("./dailymotion.service");
-      const { extractSnapchatAudio } = require("./snapchat.service");
+      const { downloadDailymotionHls, downloadDailymotionFile } = dailymotionService;
+      const { extractSnapchatAudio } = getService('snapchat');
 
       if (mode === "image") {
         const ext = matched.ext || "jpg";
-        const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
         await downloadDailymotionFile(matched._directUrl, outputPath);
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
       }
 
       // Progressive MP4 → plain HTTP; HLS → ffmpeg remux
       if (mode !== "audio" && !matched._hls) {
-        const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
         await downloadDailymotionFile(matched._directUrl, outputPath);
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
       }
 
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
       try {
         if (matched._hls) {
           await downloadDailymotionHls(matched._directUrl, tmpVideo);
@@ -1180,7 +1334,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         throw err;
       }
       if (mode === "audio") {
-        const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
         try {
           await extractSnapchatAudio(tmpVideo, outputPath);
         } catch (err) {
@@ -1197,8 +1351,10 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
 
   // Direct download for Threads
   if (platformKey === "THREADS") {
-    const { getThreadsInfo, downloadThreadsFile } = require("./threads.service");
-    const { extractSnapchatAudio } = require("./snapchat.service");
+    const threadsService = getService('threads');
+    const snapchatService = getService('snapchat');
+    const { getThreadsInfo, downloadThreadsFile } = threadsService;
+    const { extractSnapchatAudio } = snapchatService;
     let mediaInfo;
     try {
       mediaInfo = await getThreadsInfo(url);
@@ -1214,7 +1370,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       const matchedImage = mediaInfo.images.find((f) => f.quality === quality) || mediaInfo.images[0];
       if (!matchedImage?._directUrl) throw new AppError("Could not find a matching image for this Threads post", 400);
       const ext = matchedImage.ext || "jpg";
-      const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
       await downloadThreadsFile(matchedImage._directUrl, outputPath);
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
     }
@@ -1226,8 +1382,8 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       }
       const sourceFormat = mediaInfo.formats[0];
       if (!sourceFormat?._directUrl) throw new AppError("No audio found in this Threads post", 400);
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
-      const outputPath = path.join(outputDir, `dl_${uid}.m4a`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.m4a`);
       try {
         await downloadThreadsFile(sourceFormat._directUrl, tmpVideo);
         await extractSnapchatAudio(tmpVideo, outputPath);
@@ -1252,8 +1408,8 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     // Normal/Low tiers are transcoded server-side from the single original rendition
     if (matchedFormat._transcodeHeight && !q.includes("original")) {
       const targetH = matchedFormat._transcodeHeight;
-      const tmpVideo = path.join(outputDir, `dl_${uid}_tmp.mp4`);
-      const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+      const tmpVideo = path.join(UPLOADS_DIR, `dl_${uid}_tmp.mp4`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
       const ffmpegBinPath = ffmpegBin("ffmpeg");
       try {
         await downloadThreadsFile(matchedFormat._directUrl, tmpVideo);
@@ -1271,22 +1427,23 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
     }
 
-    const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+    const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
     await downloadThreadsFile(matchedFormat._directUrl, outputPath);
     return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
   }
 
   // Direct download for Pinterest: image via CSRF scraper, video via yt-dlp
   if (platformKey === "PINTEREST") {
+    const pinterestService = getService('pinterest');
     // Image download via custom scraper
     if (mode === "image") {
-      const { getPinInfo, downloadPinterestFile } = require("./pinterest.service");
+      const { getPinInfo, downloadPinterestFile } = pinterestService;
       const pinInfo = await getPinInfo(url);
       if (pinInfo.images.length === 0) throw new AppError("No image found in this Pinterest pin", 400);
       const matchedFormat = pinInfo.images.find((f) => f.quality === quality) || pinInfo.images[0];
       if (!matchedFormat?._directUrl) throw new AppError("Could not find a matching image for this Pinterest pin", 400);
       const ext = matchedFormat.ext || "jpg";
-      const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+      const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
       await downloadPinterestFile(matchedFormat._directUrl, outputPath);
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
     }
@@ -1295,7 +1452,8 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
 
   // Direct download for Instagram: try custom scraper first, fall through to yt-dlp on failure
   if (platformKey === "INSTAGRAM") {
-    const { getInstagramInfo, downloadInstagramFile } = require("./instagram.service");
+    const instagramService = getService('instagram');
+    const { getInstagramInfo, downloadInstagramFile } = instagramService;
     try {
       const mediaInfo = await getInstagramInfo(url);
 
@@ -1304,7 +1462,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         const matchedImage = mediaInfo.images.find((f) => f.quality === quality) || mediaInfo.images[0];
         if (!matchedImage?._directUrl) throw new AppError("No matching image", 0);
         const ext = matchedImage.ext || "jpg";
-        const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+        const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
         await downloadInstagramFile(matchedImage._directUrl, outputPath);
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
       }
@@ -1317,7 +1475,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         matchedFormat = matchedFormat || mediaInfo.formats[0];
         // Only use the custom scraper for a real progressive URL � DASH fragments are not standalone
         if (matchedFormat?._directUrl && matchedFormat._directUrl.includes(".mp4")) {
-          const outputPath = path.join(outputDir, `dl_${uid}.mp4`);
+          const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.mp4`);
           await downloadInstagramFile(matchedFormat._directUrl, outputPath);
           return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
         }
@@ -1333,11 +1491,15 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
 
   // Generic image download: fetch _directUrl directly instead of using yt-dlp
   if (mode === "image") {
-    const tempInfo = await fetchMetadata(url);
+    // Use cached metadata if available to avoid redundant fetch
+    let tempInfo = metadata;
+    if (!tempInfo || tempInfo.platformKey !== platformKey) {
+      tempInfo = await fetchMetadata(url);
+    }
     const matchedImage = tempInfo.images?.find((f) => f.quality === quality) || tempInfo.images?.[0];
     if (!matchedImage?._directUrl) throw new AppError("No matching image found", 400);
     const ext = matchedImage.ext || "jpg";
-    const outputPath = path.join(outputDir, `dl_${uid}.${ext}`);
+    const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
     const fileUrl = matchedImage._directUrl;
     try {
       let referer = {};
@@ -1353,7 +1515,10 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     return { stream: fs.createReadStream(outputPath), title: "download", format: { container: ext, mimeType: `image/${ext}` }, filePath: outputPath };
   }
 
-  const outputPath = path.join(outputDir, `dl_${uid}.%(ext)s`);
+  const outputPath = path.join(UPLOADS_DIR, `dl_${uid}.%(ext)s`);
+
+  // Parse quality once for reuse
+  const qualityHeight = parseInt(String(quality).replace(/\D/g, ""));
 
   let formatArg;
   let extraArgs = [];
@@ -1362,17 +1527,15 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     formatArg = "bestaudio[ext=m4a]/bestaudio/best";
     extraArgs = ["-x", "--audio-format", "m4a"];
   } else if (platformKey === "YOUTUBE") {
-    const h = parseInt(String(quality).replace(/\D/g, ""));
-    if (h) {
-      formatArg = `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`;
+    if (qualityHeight) {
+      formatArg = `bestvideo[height<=${qualityHeight}]+bestaudio/best[height<=${qualityHeight}]/best`;
     } else {
       formatArg = "bestvideo+bestaudio/best";
     }
     extraArgs = ["--merge-output-format", "mp4"];
   } else {
-    const h = parseInt(String(quality).replace(/\D/g, ""));
-    if (h) {
-      formatArg = `best[height<=${h}]/bestvideo[height<=${h}]+bestaudio/best`;
+    if (qualityHeight) {
+      formatArg = `best[height<=${qualityHeight}]/bestvideo[height<=${qualityHeight}]+bestaudio/best`;
     } else {
       formatArg = "best";
     }
@@ -1380,7 +1543,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
   }
 
   const dlArgs = [
-    ...getDlFlags(url, platformKey),
+    ...getCachedDlFlags(url, platformKey),
     "-f", formatArg,
     ...extraArgs,
     // Vimeo HLS masters can mix protected variants into the ladder � make
@@ -1419,7 +1582,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     }
 
     const fallbackArgs = [
-      ...getDlFlags(url, platformKey),
+      ...getCachedDlFlags(url, platformKey),
       "-f", "best",
       ...(mode === "audio" ? ["-x", "--audio-format", "m4a"] : ["--merge-output-format", "mp4"]),
       "-o", outputPath,
@@ -1440,12 +1603,12 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     }
   }
 
-  const downloaded = fs.readdirSync(outputDir).find((f) => f.startsWith(`dl_${uid}`));
+  const downloaded = fs.readdirSync(UPLOADS_DIR).find((f) => f.startsWith(`dl_${uid}`));
   if (!downloaded) {
     throw new AppError("Downloaded file not found", 500);
   }
 
-  const fullPath = path.join(outputDir, downloaded);
+  const fullPath = path.join(UPLOADS_DIR, downloaded);
   const ext = path.extname(downloaded).replace(".", "") || (mode === "audio" ? "m4a" : "mp4");
   const mimeType = mode === "audio" ? "audio/mp4" : `video/${ext}`;
 
@@ -1464,7 +1627,7 @@ const getDirectDownload = async (url, quality, mode = "video") => {
   const platformKey = detectPlatform(url);
   if (!platformKey) {
     throw new AppError(
-      "Unsupported platform. Supported: YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads, Snapchat, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble, Bluesky",
+      "Unsupported platform. Supported: YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble, Bluesky",
       400
     );
   }

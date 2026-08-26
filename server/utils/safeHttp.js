@@ -1,7 +1,7 @@
 const http = require("http");
 const https = require("https");
 const fs = require("fs");
-const { assertPublicHttpUrl } = require("./ssrfGuard");
+const { assertPublicHttpUrl, makeGuardedLookup } = require("./ssrfGuard");
 const { AppError } = require("./errorFormatter");
 const { limits } = require("../config/limits");
 
@@ -11,8 +11,12 @@ const { limits } = require("../config/limits");
  * Every outbound fetch performed on behalf of a user-supplied URL must go
  * through here: each hop (initial request and every redirect target) is
  * re-validated with assertPublicHttpUrl() so a redirect cannot be used to
- * reach loopback / private-network / metadata addresses.
+ * reach loopback / private-network / metadata addresses, and the connect-time
+ * DNS resolution is validated too (anti-rebinding).
  */
+
+// One shared hook instance — it is stateless.
+const guardedLookup = makeGuardedLookup();
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -64,6 +68,7 @@ async function ssrfRequest(urlString, opts = {}) {
           path: url.pathname + url.search,
           method: method.toUpperCase(),
           headers: { "User-Agent": DEFAULT_UA, ...headers },
+          lookup: guardedLookup,
         },
         (r) => {
           settled = true;
@@ -262,6 +267,7 @@ async function ssrfPost(urlString, body, opts = {}) {
           path: url.pathname + url.search,
           method: "POST",
           headers: sendHeaders,
+          lookup: guardedLookup,
         },
         (r) => {
           settled = true;

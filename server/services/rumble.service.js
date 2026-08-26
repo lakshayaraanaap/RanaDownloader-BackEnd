@@ -7,19 +7,25 @@ const { AppError } = require("../utils/errorFormatter");
 const { ffmpegBin } = require("../utils/ffmpegPath");
 const { ssrfToFile, assertHlsManifestSafe } = require("../utils/safeHttp");
 const { assertPublicHttpUrl } = require("../utils/ssrfGuard");
+const LRUCache = require("lru-cache").LRUCache;
 
 const execFileAsync = promisify(execFile);
 
+// Pre-compile regex patterns for better performance
+const embedPathRegex = /\/(?:embed|shorts)\/(v[a-z0-9]+)/i;
+const videoIdRegex = /\/(v[a-z0-9]+)(?:[-.][^/]*)?\.html?/i;
+const hlsUrlRegex1 = /\.m3u8(\?|$)/i;
+const hlsUrlRegex2 = /r_file=chunklist/i;
+const normalizeRumbleUrlRegex = /\/+$/; // for removing trailing slashes
+
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-// Rumble blocks datacenter/plain-HTTP clients at Cloudflare (HTTP 403), so
-// yt-dlp cannot always reach the site. A real Chrome gets through, and the
-// page itself exposes the player config via the embedJS endpoint:
-//   https://rumble.com/embedJS/u3/?request=video&ver=2&v=<id>
-// whose payload carries per-quality renditions under "ua":
-//   ua.tar.<height>.url     → HLS chunklist (quality ladder)
-//   ua.timeline.<height>.url → progressive MP4 (low-res fallback track)
-//   ua.hls.auto.url         → master HLS playlist
+// Cache for Rumble info results (LRU cache with 50 entries, TTL of 5 minutes)
+const rumbleInfoCache = new LRUCache({
+  max: 50,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
 function formatDuration(seconds) {
   if (!seconds || seconds < 1) return null;
   const m = Math.floor(seconds / 60);
@@ -32,16 +38,17 @@ function normalizeRumbleUrl(rawUrl) {
     const u = new URL(rawUrl);
     // Keep the slug — Rumble 404s bare /v<id>.html URLs; only embed/shorts
     // paths need converting to the plain form.
-    const emb = u.pathname.match(/\/(?:embed|shorts)\/(v[a-z0-9]+)/i);
+    const emb = u.pathname.match(embedPathRegex);
     if (emb) return `https://rumble.com/${emb[1]}.html`;
-    return `https://rumble.com${u.pathname}`.replace(/\/+$/, "");
+    return `https://rumble.com${u.pathname}`.replace(normalizeRumbleUrlRegex, "");
   } catch {
     return rawUrl;
   }
 }
 
 function isHlsUrl(u) {
-  return /\.m3u8(\?|$)/i.test(String(u || "")) || /r_file=chunklist/i.test(String(u || ""));
+  const str = String(u || "");
+  return hlsUrlRegex1.test(str) || hlsUrlRegex2.test(str);
 }
 
 async function fetchPlayerConfig(page, canonicalHref, videoIdHint) {
@@ -49,11 +56,11 @@ async function fetchPlayerConfig(page, canonicalHref, videoIdHint) {
     let v = hint || null;
     try {
       const link = href ? document.querySelector('link[rel="canonical"]') : null;
-      const m = (link && link.href || href || "").match(/\/(v[a-z0-9]+)(?:[-.][^/]*)?\.html?/i);
+      const m = (link && link.href || href || "").match(videoIdRegex);
       if (m) v = m[1];
     } catch {}
     if (!v) {
-      const wm = location.href.match(/\/(v[a-z0-9]+)(?:[-.][^/]*)?\.html?/i);
+      const wm = location.href.match(videoIdRegex);
       if (wm) v = wm[1];
     }
     if (!v) return { error: "Could not determine Rumble video id" };
@@ -114,6 +121,15 @@ async function fetchPlayerConfig(page, canonicalHref, videoIdHint) {
 
 async function getRumbleInfo(rawUrl) {
   const url = normalizeRumbleUrl(rawUrl);
+  // Check cache first
+  const cached = rumbleInfoCache.get(url);
+  if (cached !== undefined) {
+    if (cached instanceof Error) {
+      throw cached;
+    }
+    return cached;
+  }
+
   // Validate the navigation target before launching any browser work.
   await assertPublicHttpUrl(url);
   logger.info(`Rumble: extracting via browser ${url}`);
@@ -160,10 +176,13 @@ async function getRumbleInfo(rawUrl) {
     }
   } catch (err) {
     if (err instanceof AppError) throw err;
-    throw new AppError(
+    const error = new AppError(
       "Could not load this Rumble page. The video may have been deleted or the site is blocking requests.",
       502
     );
+    // Cache the error to avoid repeated failed requests
+    rumbleInfoCache.set(url, error);
+    throw error;
   }
 
   const thumbnail = scraped.thumb || null;
@@ -265,7 +284,9 @@ async function getRumbleInfo(rawUrl) {
   }
 
   if (formats.length === 0) {
-    throw new AppError("No downloadable media found on this Rumble page.", 400);
+    const error = new AppError("No downloadable media found on this Rumble page.", 400);
+    rumbleInfoCache.set(url, error);
+    throw error;
   }
 
   const audioFormats = [{
@@ -291,7 +312,7 @@ async function getRumbleInfo(rawUrl) {
   const images = [];
   if (thumbnail) images.push(buildImage(thumbnail, 0, "Thumbnail"));
 
-  return {
+  const result = {
     title: scraped.title || "Rumble video",
     thumbnail,
     duration: scraped.live ? "LIVE" : formatDuration(scraped.duration),
@@ -303,6 +324,10 @@ async function getRumbleInfo(rawUrl) {
     audioFormats,
     images,
   };
+
+  // Cache the successful result
+  rumbleInfoCache.set(url, result);
+  return result;
 }
 
 async function downloadRumbleFile(fileUrl, outputPath) {

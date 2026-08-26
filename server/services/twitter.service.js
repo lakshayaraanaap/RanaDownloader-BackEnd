@@ -1,6 +1,19 @@
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const { ssrfToFile, ssrfBuffer } = require("../utils/safeHttp");
+const LRUCache = require("lru-cache").LRUCache;
+
+// Cache for Twitter API responses (LRU cache with 100 entries, TTL of 10 minutes)
+const twitterApiCache = new LRUCache({
+  max: 100,
+  ttl: 1000 * 60 * 10 // 10 minutes
+});
+
+// Pre-compiled regex patterns for better performance
+const MP4_REGEX = /https?:\\?\/\\?\/video\.twimg\.com(?:\/ext_tw_video|\/amplify_video|\/tweet_video)\/\d+\/(?:pu\/)?vid\/(?:avc1\/)?(\d+x\d+)\/[^"'\s<>\\]+\.mp4/g;
+const MP4_GENERIC_REGEX = /https?:\\?\/\\?\/video\.twimg\.com(?:\/ext_tw_video|\/amplify_video|\/tweet_video)\/\d+\/(?:pu\/)?vid\/[^"'\s<>\\]*\.mp4/g;
+const IMAGE_REGEX = /https?:\\?\/\\?\/pbs\.twimg\.com\/media\/[^"'\s<>\\]+/g;
+const THUMB_REGEX = /https?:\\?\/\\?\/pbs\.twimg\.com\/(?:media_images|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|ext_tw_dm_video_thumb)\/[^"'\s<>\\]+/g;
 
 async function fetchUrl(url, opts = {}) {
   const { status, body } = await ssrfBuffer(url, {
@@ -10,6 +23,20 @@ async function fetchUrl(url, opts = {}) {
     },
   });
   return { status, body: body.toString("utf8"), headers: {} };
+}
+
+// Cached version of fetchUrl for API endpoints
+async function fetchUrlCached(url, opts = {}) {
+  // Create cache key from URL and options
+  const cacheKey = `${url}:${JSON.stringify(opts)}`;
+  const cached = twitterApiCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const result = await fetchUrl(url, opts);
+  twitterApiCache.set(cacheKey, result);
+  return result;
 }
 
 function parseTweetUrl(url) {
@@ -51,7 +78,7 @@ function extractImageBase(url) {
 async function getMetadataFromFxTwitter(tweetId) {
   try {
     const url = `https://api.fxtwitter.com/status/${tweetId}`;
-    const r = await fetchUrl(url, { accept: "application/json" });
+    const r = await fetchUrlCached(url, { accept: "application/json" });
     if (r.status !== 200) return null;
     const data = JSON.parse(r.body);
     const tweet = data.tweet;
@@ -88,7 +115,7 @@ async function getMetadataFromFxTwitter(tweetId) {
 async function getMetadataFromSyndication(tweetId) {
   try {
     const url = `https://cdn.syndication.twimg.com/tweet-result?id=${tweetId}&token=!`;
-    const r = await fetchUrl(url, { accept: "application/json" });
+    const r = await fetchUrlCached(url, { accept: "application/json" });
     if (r.status !== 200) return null;
     const data = JSON.parse(r.body);
     if (!data) return null;
@@ -131,9 +158,8 @@ async function scrapeTweetPage(username, tweetId) {
   const seenImageBases = new Set();
 
   // --- VIDEOS ---
-  const mp4Regex = /https?:\\?\/\\?\/video\.twimg\.com(?:\/ext_tw_video|\/amplify_video|\/tweet_video)\/\d+\/(?:pu\/)?vid\/(?:avc1\/)?(\d+x\d+)\/[^"'\s<>\\]+\.mp4/g;
   let match;
-  while ((match = mp4Regex.exec(html)) !== null) {
+  while ((match = MP4_REGEX.exec(html)) !== null) {
     const videoUrl = cleanUrl(match[0]);
     if (seenUrls.has(videoUrl)) continue;
     seenUrls.add(videoUrl);
@@ -151,8 +177,7 @@ async function scrapeTweetPage(username, tweetId) {
     }
   }
 
-  const mp4GenericRegex = /https?:\\?\/\\?\/video\.twimg\.com(?:\/ext_tw_video|\/amplify_video|\/tweet_video)\/\d+\/(?:pu\/)?vid\/[^"'\s<>\\]*\.mp4/g;
-  while ((match = mp4GenericRegex.exec(html)) !== null) {
+  while ((match = MP4_GENERIC_REGEX.exec(html)) !== null) {
     const videoUrl = cleanUrl(match[0]);
     if (seenUrls.has(videoUrl)) continue;
     seenUrls.add(videoUrl);
@@ -172,8 +197,7 @@ async function scrapeTweetPage(username, tweetId) {
   videoFormats.sort((a, b) => (b.height || 0) - (a.height || 0));
 
   // --- IMAGES (capture all pbs.twimg.com/media URLs) ---
-  const imageRegex = /https?:\\?\/\\?\/pbs\.twimg\.com\/media\/[^"'\s<>\\]+/g;
-  while ((match = imageRegex.exec(html)) !== null) {
+    while ((match = IMAGE_REGEX.exec(html)) !== null) {
     const imgUrl = cleanUrl(match[0]).replace(/&amp;/g, "&");
     const base = extractImageBase(imgUrl);
     if (!base || seenImageBases.has(base)) continue;
@@ -188,10 +212,9 @@ async function scrapeTweetPage(username, tweetId) {
   }
 
   // --- THUMBNAILS (og media_images + video poster frames) ---
-  const thumbRegex = /https?:\\?\/\\?\/pbs\.twimg\.com\/(?:media_images|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|ext_tw_dm_video_thumb)\/[^"'\s<>\\]+/g;
-  const posterThumbs = [];
+    const posterThumbs = [];
   const seenThumbs = new Set();
-  while ((match = thumbRegex.exec(html)) !== null) {
+  while ((match = THUMB_REGEX.exec(html)) !== null) {
     let t = cleanUrl(match[0]).replace(/&amp;/g, "&");
     t = t.replace(/\.(jpg|png|webp)(:.+)?(\?.*)?$/i, ".jpg");
     if (!/\.(jpg|png)$/i.test(t) || seenThumbs.has(t)) continue;

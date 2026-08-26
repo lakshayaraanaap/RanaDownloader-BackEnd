@@ -37,11 +37,17 @@ app.use((req, res, next) => {
 // CORS
 const allowedOrigins = env.CORS_ORIGIN.split(",").map((o) => o.trim());
 // Any localhost/loopback origin is trusted in development so the app works
-// whether the browser reaches it via localhost, 127.0.0.1, or [::1].
+// whether the browser reaches it via localhost, 127.0.0.1, or [::1] — and on
+// whatever ephemeral port local dev servers/tests bind.
 const isLoopbackOrigin = (origin) => {
   try {
     const { hostname } = new URL(origin);
-    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
   } catch {
     return false;
   }

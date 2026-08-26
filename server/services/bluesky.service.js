@@ -1,27 +1,52 @@
 const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const { ssrfBuffer, ssrfHead } = require("../utils/safeHttp");
+const LRUCache = require("lru-cache").LRUCache;
 
 const PUBLIC_API = "https://public.api.bsky.app";
 
-// https://bsky.app/profile/<handle-or-did>/post/<rkey>
+// Cache for HTTP GET responses (LRU cache with 500 entries, TTL of 5 minutes)
+const httpGetCache = new LRUCache({
+  max: 500,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for HTTP HEAD responses (LRU cache with 500 entries, TTL of 5 minutes)
+const httpHeadCache = new LRUCache({
+  max: 500,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Pre-compile regex patterns for better performance
+const parsePostUrlRegex = /^https?:\/\/(www\.)?bsky\.app\/profile\/([^/\s]+)\/post\/([A-Za-z0-9.-]+)/i;
+
 function parsePostUrl(url) {
-  const m = url.match(/^https?:\/\/(www\.)?bsky\.app\/profile\/([^/\s]+)\/post\/([A-Za-z0-9.-]+)/i);
+  const m = url.match(parsePostUrlRegex);
   if (!m) return null;
   return { actor: m[2], rkey: m[3] };
 }
 
 async function getJson(endpoint, params) {
   const qs = new URLSearchParams(params).toString();
+  const url = `${PUBLIC_API}${endpoint}?${qs}`;
+  // Create cache key from URL and fixed options (timeout and headers)
+  const cacheKey = `${url}:${JSON.stringify({ timeout: 25000, headers: { Accept: "application/json" } })}`;
+  const cached = httpGetCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   try {
-    const res = await ssrfBuffer(`${PUBLIC_API}${endpoint}?${qs}`, {
+    const res = await ssrfBuffer(url, {
       timeout: 25000,
       headers: { Accept: "application/json" },
     });
     if (res.status < 200 || res.status >= 300) {
       throw new AppError(`Bluesky API returned HTTP ${res.status}`, res.status === 400 ? 400 : 502);
     }
-    return JSON.parse(res.body.toString("utf8"));
+    const result = JSON.parse(res.body.toString("utf8"));
+    httpGetCache.set(cacheKey, result);
+    return result;
   } catch (err) {
     if (err instanceof AppError) throw err;
     throw new AppError(`Bluesky API request failed: ${err.message}`, 502);
@@ -53,15 +78,29 @@ function unwrapEmbed(embed) {
 // Bluesky's CDN serves original blobs whose type isn't in the URL —
 // probe Content-Type once so the offered extension matches the bytes.
 async function probeExt(url) {
+  // Create cache key from URL and fixed options (timeout)
+  const cacheKey = `${url}:${JSON.stringify({ timeout: 10000 })}`;
+  const cached = httpHeadCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   try {
     const probe = await ssrfHead(url, { timeout: 10000 });
     const ct = String(probe.contentType || "").split(";")[0].trim();
-    if (ct === "image/png") return "png";
-    if (ct === "image/webp") return "webp";
-    if (ct === "image/gif") return "gif";
-    if (ct === "image/jpeg") return "jpg";
-  } catch {}
-  return "jpg";
+    let ext = "jpg";
+    if (ct === "image/png") ext = "png";
+    else if (ct === "image/webp") ext = "webp";
+    else if (ct === "image/gif") ext = "gif";
+    else if (ct === "image/jpeg") ext = "jpg";
+    const result = ext;
+    httpHeadCache.set(cacheKey, result);
+    return result;
+  } catch {
+    const result = "jpg";
+    httpHeadCache.set(cacheKey, result);
+    return result;
+  }
 }
 
 function imageEntry(idx, quality, label, url, thumbUrl, width, height, ext) {

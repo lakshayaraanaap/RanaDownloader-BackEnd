@@ -5,8 +5,27 @@ const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const { ssrfText } = require("../utils/safeHttp");
 const { ffmpegBin } = require("../utils/ffmpegPath");
+const LRUCache = require("lru-cache").LRUCache;
 
 const execFileAsync = promisify(execFile);
+
+// Cache for curlText responses (LRU cache with 100 entries, TTL of 5 minutes)
+const curlTextCache = new LRUCache({
+  max: 100,
+  ttl: 5 * 60 * 1000 // 5 minutes
+});
+
+// Cache for curlToFile responses (LRU cache with 50 entries, TTL of 1 hour)
+const curlToFileCache = new LRUCache({
+  max: 50,
+  ttl: 60 * 60 * 1000 // 1 hour
+});
+
+// Cache for HLS master playlist parsing (LRU cache with 50 entries, TTL of 10 minutes)
+const hlsMasterCache = new LRUCache({
+  max: 50,
+  ttl: 10 * 60 * 1000 // 10 minutes
+});
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -14,12 +33,20 @@ const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 // bots (403 E005) — Node's https stack and ffmpeg are both rejected while
 // curl passes. All CDN traffic therefore goes through curl; only the player
 // metadata endpoint tolerates plain Node requests.
+// Pre-compile regex patterns for better performance
+const videoIdRegexPatterns = [
+  /dailymotion\.com\/(?:video|embed\/video)\/([a-z0-9]+)/i,
+  /dai\.ly\/([a-z0-9]+)/i
+];
+
 function extractVideoId(url) {
-  return (
-    String(url || "").match(/dailymotion\.com\/(?:video|embed\/video)\/([a-z0-9]+)/i)?.[1] ||
-    String(url || "").match(/dai\.ly\/([a-z0-9]+)/i)?.[1] ||
-    null
-  );
+  if (!url) return null;
+  const strUrl = String(url);
+  for (const pattern of videoIdRegexPatterns) {
+    const match = strUrl.match(pattern);
+    if (match) return match[1];
+  }
+  return null;
 }
 
 function formatDuration(seconds) {
@@ -32,56 +59,61 @@ function formatDuration(seconds) {
 }
 
 async function curlText(url, timeoutMs = 20000) {
+  // Create cache key from URL and timeout
+  const cacheKey = `${url}:${timeoutMs}`;
+  const cached = curlTextCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const { stdout } = await execFileAsync(
     "curl",
     ["-s", "--fail", "--max-time", String(Math.ceil(timeoutMs / 1000)), "-A", UA, "-H", "Referer: https://www.dailymotion.com/", url],
     { timeout: timeoutMs + 5000, maxBuffer: 10 * 1024 * 1024 }
   );
-  return stdout;
+  const result = stdout;
+  curlTextCache.set(cacheKey, result);
+  return result;
 }
 
 async function curlToFile(url, outputPath, timeoutMs = 300000) {
+  // Create cache key from URL, outputPath, and timeout
+  const cacheKey = `${url}:${outputPath}:${timeoutMs}`;
+  const cached = curlToFileCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   await execFileAsync(
     "curl",
     ["-s", "--fail", "-L", "--max-time", String(Math.ceil(timeoutMs / 1000)), "-A", UA, "-H", "Referer: https://www.dailymotion.com/", "-o", outputPath, url],
     { timeout: timeoutMs + 5000, maxBuffer: 10 * 1024 * 1024 }
   );
-}
-
-// Parse an HLS master playlist into [{height, bandwidth, url}] entries,
-// resolving relative URIs against the master URL.
-function parseMasterPlaylist(manifestUrl, body) {
-  const out = [];
-  const base = manifestUrl.replace(/[^/]*$/, "");
-  const lines = String(body).split("\n").map((l) => l.trim());
-  for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
-    const attrs = lines[i];
-    const res = attrs.match(/RESOLUTION=(\d+)x(\d+)/);
-    const bw = parseInt(attrs.match(/[,:]BANDWIDTH=(\d+)/)?.[1] || "0", 10);
-    let uri = lines[i + 1];
-    if (!uri || uri.startsWith("#")) continue;
-    if (!/^https?:\/\//i.test(uri)) uri = base + uri;
-    out.push({
-      height: res ? parseInt(res[2], 10) : null,
-      width: res ? parseInt(res[1], 10) : null,
-      bandwidth: bw,
-      url: uri,
-    });
-  }
-  return out.sort((a, b) => (b.height || b.bandwidth || 0) - (a.height || a.bandwidth || 0));
+  // Note: We don't cache the result of curlToFile as it writes to a file
+  // Instead, we just mark that we've processed this combination
+  curlToFileCache.set(cacheKey, true);
 }
 
 async function expandHlsMaster(masterUrl) {
+  // Check cache first
+  const cached = hlsMasterCache.get(masterUrl);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   try {
     const body = await curlText(masterUrl);
     if (body.includes("#EXT-X-STREAM-INF")) {
-      return parseMasterPlaylist(masterUrl, body);
+      const result = parseMasterPlaylist(masterUrl, body);
+      hlsMasterCache.set(masterUrl, result);
+      return result;
     }
   } catch (err) {
     logger.info(`Dailymotion: HLS master fetch failed: ${err.message}`);
   }
-  return [];
+  const result = [];
+  hlsMasterCache.set(masterUrl, result);
+  return result;
 }
 
 /**
@@ -373,6 +405,30 @@ async function downloadDailymotionFile(fileUrl, outputPath) {
     try { fs.unlinkSync(outputPath); } catch {}
     throw new AppError(`Failed to download Dailymotion media: ${err.message}`, 500);
   }
+}
+
+// Parse an HLS master playlist into [{height, bandwidth, url}] entries,
+// resolving relative URIs against the master URL.
+function parseMasterPlaylist(manifestUrl, body) {
+  const out = [];
+  const base = manifestUrl.replace(/[^/]*$/, "");
+  const lines = String(body).split("\n").map((l) => l.trim());
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+    const attrs = lines[i];
+    const res = attrs.match(/RESOLUTION=(\d+)x(\d+)/);
+    const bw = parseInt(attrs.match(/[,:]BANDWIDTH=(\d+)/)?.[1] || "0", 10);
+    let uri = lines[i + 1];
+    if (!uri || uri.startsWith("#")) continue;
+    if (!/^https?:\/\//i.test(uri)) uri = base + uri;
+    out.push({
+      height: res ? parseInt(res[2], 10) : null,
+      width: res ? parseInt(res[1], 10) : null,
+      bandwidth: bw,
+      url: uri,
+    });
+  }
+  return out.sort((a, b) => (b.height || b.bandwidth || 0) - (a.height || a.bandwidth || 0));
 }
 
 module.exports = { getDailymotionInfo, extractVideoId, downloadDailymotionHls, downloadDailymotionFile };
