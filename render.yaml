@@ -29,3 +29,5 @@ services:
         sync: false
       - key: LOG_LEVEL
         value: info
+      - key: FFMPEG_PATH
+        value: /opt/render/project/src/node_modules/ffmpeg-static

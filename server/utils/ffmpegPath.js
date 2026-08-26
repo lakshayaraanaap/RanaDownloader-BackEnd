@@ -8,7 +8,12 @@ const env = require("../config/env");
  */
 function ffmpegBin(name = "ffmpeg") {
   const exe = process.platform === "win32" ? `${name}.exe` : name;
-  return env.FFMPEG_PATH ? path.join(env.FFMPEG_PATH, exe) : exe;
+  if (env.FFMPEG_PATH) return path.join(env.FFMPEG_PATH, exe);
+  try {
+    const staticPath = require("ffmpeg-static");
+    if (staticPath) return staticPath;
+  } catch {}
+  return exe;
 }
 
 module.exports = { ffmpegBin };
