@@ -28,7 +28,7 @@ if [ ! -d bgutil-ytdlp-pot-provider ]; then
   git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
 fi
 cd bgutil-ytdlp-pot-provider/server
-npm ci --production
+npm install --production
 npx tsc
 cd ../..
 
