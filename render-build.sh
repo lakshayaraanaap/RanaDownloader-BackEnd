@@ -21,15 +21,15 @@ npm install
 
 echo "==> Installing Chromium for Puppeteer..."
 export PUPPETEER_CACHE_DIR=/opt/render/project/src/.cache/puppeteer
-npx puppeteer browsers install chrome
+npx puppeteer browsers install chrome 2>&1 || echo "    Puppeteer install failed, trying find..."
 
 echo "==> Linking Chrome to bin/..."
-CHROME_PATH=$(node -e "try{console.log(require('puppeteer').executablePath())}catch{}" 2>/dev/null || true)
+CHROME_PATH=$(find "$PUPPETEER_CACHE_DIR" -name "chrome" -type f 2>/dev/null | head -1 || true)
 if [ -n "$CHROME_PATH" ] && [ -f "$CHROME_PATH" ]; then
   ln -sf "$CHROME_PATH" bin/chrome
   echo "    Chrome linked: $CHROME_PATH -> bin/chrome"
 else
-  echo "    Warning: Could not locate Chrome binary for symlink"
+  echo "    Chrome binary not found. Headless browser features will be unavailable."
 fi
 
 echo "==> Build complete."
