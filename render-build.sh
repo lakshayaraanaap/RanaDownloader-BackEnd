@@ -23,15 +23,6 @@ curl -L https://github.com/Brainicism/bgutil-ytdlp-pot-provider/releases/latest/
 unzip -o /tmp/pot-provider.zip -d "$PLUGIN_DIR"
 rm /tmp/pot-provider.zip
 
-echo "==> Cloning bgutil PO Token server..."
-rm -rf bgutil-ytdlp-pot-provider
-git clone --depth 1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
-cd bgutil-ytdlp-pot-provider/server
-npm install
-npm install typescript
-npx tsc
-cd ../..
-
 echo "==> Installing npm packages..."
 npm install
 
