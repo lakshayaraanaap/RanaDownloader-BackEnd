@@ -811,6 +811,17 @@ async function fetchMetadata(url) {
         400
       );
     }
+    // YouTube: a bot-verification / datacenter-IP gate is not a content
+    // permission problem. Catch it FIRST so the generic "(login|authentication)"
+    // rule below doesn't misreport it as "content requires a login" — that's
+    // misleading and gives the frontend no path forward.
+    if (platformKey === "YOUTUBE" &&
+        /Sign in to confirm you'.re not a bot|bot verification|verify you are a human|bot check|Sign in to continue|authentication required by YouTube/i.test(stderr)) {
+      throw new AppError(
+        "YouTube is blocking this server's network with a bot verification right now. This is an anti-bot gate, not a content permission issue — try again in a few minutes, or set YTDLP_COOKIES_FILE / a working proxy for a permanent fix.",
+        429
+      );
+    }
     if (stderr.includes("cookies") || stderr.includes("login") || stderr.includes("authentication") || stderr.includes("Cannot parse data") || stderr.includes("Could not copy") || stderr.includes("Please log in") || stderr.includes("login required")) {
       throw new AppError(
         `This ${platformName} content requires a login and cannot be downloaded anonymously.`,

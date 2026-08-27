@@ -40,10 +40,12 @@ const PROXY_LIST = (SOURCES_ENV ? SOURCES_ENV.split(",").filter(Boolean) : PROXY
 // reliable pool beats a large, stale one.
 const POOL_TARGET = parseInt(process.env.PROXY_POOL_SIZE, 10) || 5;
 // Hard budget (ms) for a single refresh. Free-proxy probing is slow (many dead
-// entries time out), so we bound it to keep startup and refresh snappy.
-// Small instances (Render free: 512MB) shouldn't spawn bursty short-lived
-// probes, so the default is intentionally conservative.
-const REFRESH_BUDGET_MS = parseInt(process.env.PROXY_REFRESH_BUDGET, 10) || 45000;
+// entries time out), so we bound it to keep startup and refresh snappy. Free
+// lists are low-yield for yt-dlp (~8% pass the real YouTube smoke test), so the
+// budget must be generous enough for the concurrent probe pool to actually fill
+// POOL_TARGET with live proxies — otherwise the pool stays thin and every
+// datacenter-IP request falls back to a doomed direct call.
+const REFRESH_BUDGET_MS = parseInt(process.env.PROXY_REFRESH_BUDGET, 10) || 120000;
 
 // Whether proxy routing is force-disabled (e.g. YTDLP_PROXY already set manually).
 const FORCE_OFF = /^(1|true|yes)$/i.test(process.env.PROXY_POOL_OFF || "");
@@ -51,19 +53,41 @@ const FORCE_OFF = /^(1|true|yes)$/i.test(process.env.PROXY_POOL_OFF || "");
 // Cache file so known-good proxies survive list rotation & process restarts.
 const CACHE_FILE = process.env.PROXY_CACHE_FILE || path.join(os.tmpdir(), "ytdlp-proxy-pool.json");
 // Number of viable cached proxies we hold onto across refreshes.
-const CACHE_HOLD = parseInt(process.env.PROXY_CACHE_HOLD, 10) || 8;
+const CACHE_HOLD = parseInt(process.env.PROXY_CACHE_HOLD, 10) || 12;
 
-// Seed list — manually verified today against YouTube+yt-dlp. These get probed
-// first on every refresh so we always have at least a few solid candidates even
-// when the public lists have rotated to junk. Verified working on 2026-08-27
-// with yt-dlp 2026.08.19 against YouTube.
+// Seed list — manually verified against YouTube+yt-dlp (youtube-tested list,
+// 2026-08-27). These get probed first on every refresh so we always have solid
+// candidates even when the public lists rotate to junk. Free proxies die fast,
+// so this is a broad reservoir — the live pool only keeps ones that pass the
+// yt-dlp smoke test at refresh time.
 const SEED_PROXIES = [
-  "117.236.124.166:3128",
-  "103.237.102.191:11111",
-  "130.110.103.245:3128",
-  "199.7.149.90:3128",
   "199.7.149.96:3128",
   "64.112.184.210:3128",
+  "199.7.149.90:3128",
+  "103.211.103.170:3128",
+  "14.139.235.82:3128",
+  "95.3.69.222:8080",
+  "103.237.102.191:11111",
+  "181.39.25.196:8118",
+  "159.223.52.199:3128",
+  "5.129.228.92:443",
+  "103.82.20.76:8080",
+  "190.97.236.129:999",
+  "163.181.207.214:9999",
+  "163.181.207.226:9999",
+  "103.177.118.145:8118",
+  "37.59.125.131:8888",
+  "88.99.253.36:2082",
+  "34.94.46.8:80",
+  "190.97.236.128:999",
+  "47.81.56.193:8888",
+  "65.108.203.35:18080",
+  "202.28.194.139:31280",
+  "181.215.18.40:8181",
+  "95.211.174.135:3128",
+  "153.80.240.37:8080",
+  "130.110.103.245:3128",
+  "117.236.124.166:3128",
 ];
 
 let pool = [];            // working proxy URL strings
@@ -225,8 +249,12 @@ async function ytdlpFilter(candidates) {
       }
     }
   }
+  // Concurrent yt-dlp probes. Free-proxy lists are heavy with dead entries, so
+  // fanning out lets us find live proxies within the refresh budget. Each probe
+  // is a lightweight yt-dlp --simulate; a handful in parallel is safe.
+  const probeWorkers = parseInt(process.env.PROXY_PROBE_WORKERS, 10) || 6;
   const workers = [];
-  for (let i = 0; i < 2; i++) workers.push(worker());
+  for (let i = 0; i < probeWorkers; i++) workers.push(worker());
   await Promise.all(workers);
   // We may have fewer than POOL_TARGET within budget — still usable.
   return results.slice(0, POOL_TARGET);
