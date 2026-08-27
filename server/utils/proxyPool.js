@@ -69,6 +69,7 @@ const SEED_PROXIES = [
 let pool = [];            // working proxy URL strings
 let lastRefresh = 0;
 let lastEmptyAttempt = 0;
+let refreshCount = 0;
 let refreshPromise = null;
 
 // ---- persistent cache ---------------------------------------------------------
@@ -225,7 +226,7 @@ async function ytdlpFilter(candidates) {
     }
   }
   const workers = [];
-  for (let i = 0; i < 4; i++) workers.push(worker());
+  for (let i = 0; i < 2; i++) workers.push(worker());
   await Promise.all(workers);
   // We may have fewer than POOL_TARGET within budget — still usable.
   return results.slice(0, POOL_TARGET);
@@ -245,6 +246,7 @@ async function refreshPool(force) {
 
   refreshPromise = (async () => {
     try {
+      refreshCount += 1;
       const candidates = await buildCandidateSet();
       logger.info(`[proxyPool] verifying ${candidates.length} candidates (cache: ${readCache().length})`);
       // yt-dlp smoke test is the authoritative filter — raw CONNECT probes pass
@@ -326,7 +328,9 @@ function getStatus() {
     verified: pool.length,
     target: POOL_TARGET,
     cache: readCache().length,
+    refreshCount,
     lastRefreshAgoSec: lastRefresh ? Math.round((Date.now() - lastRefresh) / 1000) : null,
+    lastEmptyAttemptAgoSec: lastEmptyAttempt ? Math.round((Date.now() - lastEmptyAttempt) / 1000) : null,
     off: FORCE_OFF,
   };
 }
