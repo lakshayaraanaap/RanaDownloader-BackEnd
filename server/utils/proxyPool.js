@@ -55,15 +55,15 @@ const CACHE_HOLD = parseInt(process.env.PROXY_CACHE_HOLD, 10) || 8;
 
 // Seed list — manually verified today against YouTube+yt-dlp. These get probed
 // first on every refresh so we always have at least a few solid candidates even
-// when the public lists have rotated to junk.
+// when the public lists have rotated to junk. Verified working on 2026-08-27
+// with yt-dlp 2026.08.19 against YouTube.
 const SEED_PROXIES = [
   "117.236.124.166:3128",
-  "204.76.203.9:8080",
   "103.237.102.191:11111",
-  "204.76.203.9:3128",
-  "165.154.162.73:8888",
   "130.110.103.245:3128",
   "199.7.149.90:3128",
+  "199.7.149.96:3128",
+  "64.112.184.210:3128",
 ];
 
 let pool = [];            // working proxy URL strings

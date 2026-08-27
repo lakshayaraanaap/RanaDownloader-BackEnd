@@ -289,12 +289,16 @@ async function ytDlpGetInfo(url, platformKey) {
   // Add auth flags (cookies only; rotating proxy is injected per-call below)
   flags.push(...getAuthFlags());
 
-  // Rumble hard-blocks datacenter IPs (Render/Railway) with barely a TLS handshake,
-  // so when the pool has a verified proxy we skip the doomed direct attempt and
-  // route through the proxy from the start.
+  // Datacenter IPs (Render/Railway/etc.) get bot-gated by YouTube, Instagram,
+  // VK and Rumble. When a verified proxy is available, route these through the
+  // rotating pool from the FIRST attempt — a working proxy defeats the datacenter
+  // bot-check — instead of a doomed direct call. Everything else stays direct
+  // first (fast on non-datacenter deploys) and falls back to a proxy on failure.
   const { getProxyFlags } = require("../utils/proxyPool");
-  const preChosenProxy = platformKey === "RUMBLE" ? getProxyFlags() : [];
-  const firstFlags = preChosenProxy.length ? [...flags, ...preChosenProxy] : flags;
+  const proxyOnFirstTry = ["RUMBLE", "YOUTUBE", "INSTAGRAM", "VK"].includes(platformKey)
+    ? getProxyFlags()
+    : [];
+  const firstFlags = proxyOnFirstTry.length ? [...flags, ...proxyOnFirstTry] : flags;
 
   const run = (ff, timeout) =>
     execFileAsync("yt-dlp", [
@@ -306,43 +310,41 @@ async function ytDlpGetInfo(url, platformKey) {
       url,
     ], { timeout, maxBuffer: 10 * 1024 * 1024 });
 
-  try {
-    const { stdout } = await run(firstFlags, 45000);
-    const result = parseYtDlpJson(stdout);
-    // Cache the result
-    metadataCache.set(cacheKey, result);
-    return result;
-  } catch (err) {
-    // Any platform: a failed direct attempt is usually a datacenter IP block
-    // rather than a content problem — retry once on a fresh rotating proxy
-    // before reporting failure. (YouTube additionally falls into the ladder.)
-    if (preChosenProxy.length === 0 && platformKey !== "YOUTUBE") {
-      const proxyFlags = getProxyFlags();
-      if (proxyFlags.length) {
-        const { stdout } = await run([...flags, ...proxyFlags], 60000);
-        const result = parseYtDlpJson(stdout);
-        metadataCache.set(cacheKey, result);
-        return result;
-      }
+  // Ordered attempts for this URL. Later attempts only run after earlier ones
+  // fail, so a successful direct hit (non-datacenter deploy) is never delayed.
+  const attemptList = [];
+  attemptList.push({ flags: firstFlags, timeout: 45000 });
+  // YouTube: retries on a FRESH rotating proxy + progressively wider player
+  // client sets. Triggered on ANY failure, not just a recognized bot-banner —
+  // datacenter blocks can surface as HTTP 403, empty format lists, etc.
+  if (platformKey === "YOUTUBE") {
+    for (const rung of YOUTUBE_BOT_RETRY_LADDER) {
+      attemptList.push({ flags: [...withProxy(flags), ...rung], timeout: 60000 });
     }
-    if (platformKey !== "YOUTUBE" || !isYoutubeBotBlock(err.stderr || err.message)) {
-      throw err;
-    }
-    for (let i = 0; i < YOUTUBE_BOT_RETRY_LADDER.length; i++) {
-      logger.warn(`YouTube bot-check hit — retrying with ${YOUTUBE_BOT_RETRY_LADDER[i][1]}`);
-      try {
-        const { stdout } = await run([...withProxy(flags), ...YOUTUBE_BOT_RETRY_LADDER[i]], 60000);
-        const result = parseYtDlpJson(stdout);
-        // Cache the result from retry as well
-        metadataCache.set(cacheKey, result);
-        return result;
-      } catch (retryErr) {
-        if (i === YOUTUBE_BOT_RETRY_LADDER.length - 1 || !isYoutubeBotBlock(retryErr.stderr || retryErr.message)) {
-          throw retryErr;
-        }
-      }
+  } else if (proxyOnFirstTry.length === 0) {
+    // Any other platform: a failed direct attempt is usually a datacenter IP
+    // block rather than a content problem — retry once on a fresh rotating
+    // proxy before reporting failure.
+    const freshProxy = getProxyFlags();
+    if (freshProxy.length) {
+      attemptList.push({ flags: [...flags, ...freshProxy], timeout: 60000 });
     }
   }
+
+  let lastErr = null;
+  for (const attempt of attemptList) {
+    try {
+      const { stdout } = await run(attempt.flags, attempt.timeout);
+      const result = parseYtDlpJson(stdout);
+      metadataCache.set(cacheKey, result);
+      return result;
+    } catch (err) {
+      lastErr = err;
+      const route = attempt.flags.some((f) => f === "--proxy") ? "via proxy" : "direct";
+      logger.warn(`yt-dlp metadata ${platformKey} ${route} failed: ${(err.stderr || err.message || "").slice(0, 160)}`);
+    }
+  }
+  throw lastErr;
 }
 
 async function fetchMetadata(url) {
