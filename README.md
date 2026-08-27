@@ -77,6 +77,13 @@ Edit `.env` with your values:
 | `MAX_TEMP_DISK_BYTES` | Temp-disk quota across all downloads | `8589934592` (8 GB) |
 | `MAX_MEDIA_DURATION_SECONDS` | Reject media longer than this | `21600` (6 h) |
 | `FFMPEG_PATH` | Directory holding ffmpeg/ffprobe binaries | (PATH) |
+| `YTDLP_COOKIES_FILE` | Netscape cookies.txt from a logged-in browser (best fix for YouTube bot-checks) | (none) |
+| `YTDLP_PROXY` | Static proxy `http://user:pass@host:port`; when set, rotation is bypassed | (none) |
+| `PROXY_LIST_URLS` | Comma-separated free-proxy list URLs to aggregate | 9 quality-ordered sources |
+| `PROXY_POOL_SIZE` | Working proxies kept in the rotating pool | `5` |
+| `PROXY_REFRESH_BUDGET` | ms budget for one pool re-verify | `45000` |
+| `PROXY_POOL_TTL` | ms after which the pool is re-probed | `600000` |
+| `PROXY_POOL_OFF` | `1` disables proxy rotation (always go direct) | `0` |
 
 ## Running
 
@@ -171,6 +178,29 @@ LinkedIn, Snapchat, Rumble, Threads, Bluesky, ShareChat
   accepted via query string)
 - Log redaction of signed query params, cookies, and bearer/JWT strings
 - Cascade deletion of personal data on account deletion
+
+## Free-Proxy Rotation
+
+When deployed on datacenter IPs (Render/Railway/HF Spaces), YouTube, Instagram
+and VK answer yt-dlp with bot-checks or empty format lists. Beyond
+`YTDLP_COOKIES_FILE`, the backend maintains a **self-verifying, rotating proxy
+pool** (`server/utils/proxyPool.js`):
+
+1. **Aggregate** — merges 9 maintained free-HTTP lists (Vann-Dev site-tested
+   for YouTube/TikTok/Instagram, ClearProxy checked, proxifly, monosans,
+   Thordata, Hatois). Override with `PROXY_LIST_URLS`.
+2. **Verify** — every candidate is smoke-tested with a real `yt-dlp --simulate`
+   run against a public YouTube video (raw CONNECT probes pass proxies that
+   break YouTube's TLS/API handshake, so only yt-dlp is ground truth).
+   Verified proxies are cached to a temp file and survive restarts.
+3. **Rotate round-robin** — `--proxy` is injected per-yt-dlp-call (including
+   YouTube, since a working proxy defeats the datacenter bot-check), and
+   re-probed after `PROXY_POOL_TTL`. `YTDLP_PROXY`, if set, wins exclusively.
+
+Seeds + verified cache are probed first so a working pool exists even when the
+public lists have rotated to junk. All traffic relayed through these free
+proxies is **public yt-dlp requests only** — never app traffic or credentials —
+and every entry is validated as `host:port` before use.
 
 ## License
 

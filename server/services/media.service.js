@@ -14,6 +14,10 @@ const DownloadHistory = require("../models/DownloadHistory");
 const logger = require("../utils/logger");
 
 const execFileAsync = promisify(execFile);
+const { ensureWarm } = require("../utils/proxyPool");
+// Kick off proxy discovery in the background so the first real yt-dlp call
+// already has a working proxy instead of going direct (and getting bot-gated).
+ensureWarm();
 const LRUCache = require("lru-cache").LRUCache;
 
 // Metadata cache. yt-dlp info payloads can be hundreds of KB each, so the
@@ -40,7 +44,8 @@ function getPlatformDlFlags(platformKey) {
     flags = BASE_FLAGS.slice(); // Clone the array
   }
 
-  // Add auth flags (cached)
+  // Add auth flags (cookies only; proxy is injected fresh at call time so we
+  // rotate across the live pool instead of caching one proxy per platform).
   flags.push(...getAuthFlags());
 
   // Add common additions for yt-dlp download
@@ -96,14 +101,13 @@ const BASE_FLAGS_METADATA_NO_JRUNTIMES = (() => {
   return flags;
 })();
 
-// Auth flags - cached since env vars don't change at runtime
-let authFlagsCache = null;
+// Auth flags - cached since env vars don't change at runtime.
+// NOTE: cookies live here, but the proxy is deliberately NOT included so that
+// the cached platform-download-flags don't freeze a single pool proxy. The
+// proxy is injected fresh (and rotated) at each yt-dlp invocation instead.
 let warnedCookiesMissing = false;
-function getAuthFlags() {
-  if (authFlagsCache !== null) {
-    return authFlagsCache;
-  }
 
+function getAuthFlags() {
   const env = require("../config/env");
   const out = [];
   if (env.YTDLP_COOKIES_FILE) {
@@ -114,10 +118,16 @@ function getAuthFlags() {
       logger.warn(`YTDLP_COOKIES_FILE is set but the file does not exist: ${env.YTDLP_COOKIES_FILE}`);
     }
   }
-  if (env.YTDLP_PROXY) out.push("--proxy", env.YTDLP_PROXY);
-
-  authFlagsCache = out;
   return out;
+}
+
+// Fresh, rotating proxy flags for a single yt-dlp call. Applies to every
+// platform including YouTube (a working proxy defeats the datacenter bot-check
+// that previously forced cookies). Respects an operator-set YTDLP_PROXY.
+function withProxy(flags) {
+  const { getProxyFlags } = require("../utils/proxyPool");
+  const pf = getProxyFlags();
+  return pf.length ? [...flags, ...pf] : flags;
 }
 
 // Platform service singletons to avoid repeated requires
@@ -276,7 +286,7 @@ async function ytDlpGetInfo(url, platformKey) {
     flags = BASE_FLAGS_METADATA.slice(); // Clone the array
   }
 
-  // Add auth flags (cookies, proxy) - using cached version
+  // Add auth flags (cookies only; rotating proxy is injected per-call below)
   flags.push(...getAuthFlags());
 
   try {
@@ -301,7 +311,7 @@ async function ytDlpGetInfo(url, platformKey) {
       logger.warn(`YouTube bot-check hit — retrying with ${YOUTUBE_BOT_RETRY_LADDER[i][1]}`);
       try {
         const { stdout } = await execFileAsync("yt-dlp", [
-          ...flags,
+          ...withProxy(flags),
           ...YOUTUBE_BOT_RETRY_LADDER[i],
           "--dump-json",
           "--no-download",
@@ -1546,7 +1556,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
   }
 
   const dlArgs = [
-    ...getCachedDlFlags(url, platformKey),
+    ...withProxy(getCachedDlFlags(url, platformKey)),
     "-f", formatArg,
     ...extraArgs,
     // Vimeo HLS masters can mix protected variants into the ladder � make
@@ -1585,7 +1595,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     }
 
     const fallbackArgs = [
-      ...getCachedDlFlags(url, platformKey),
+      ...withProxy(getCachedDlFlags(url, platformKey)),
       "-f", "best",
       ...(mode === "audio" ? ["-x", "--audio-format", "m4a"] : ["--merge-output-format", "mp4"]),
       "-o", outputPath,

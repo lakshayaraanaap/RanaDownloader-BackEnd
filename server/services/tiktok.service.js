@@ -80,7 +80,7 @@ async function getTikTokInfoViaYtDlp(url) {
   try {
     const { stdout } = await execFileAsync(
       "yt-dlp",
-      ["-J", "--no-warnings", "--skip-download", url],
+      [...require("../utils/proxyPool").getProxyFlags(), "-J", "--no-warnings", "--skip-download", url],
       { timeout: 60000, maxBuffer: 20 * 1024 * 1024 }
     );
     info = JSON.parse(stdout);
