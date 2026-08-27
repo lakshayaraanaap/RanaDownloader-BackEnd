@@ -58,6 +58,7 @@ const readinessHandler = async (req, res) => {
   const deps = await checkDependencies();
 
   const { commit } = require("../config/buildInfo");
+  const { getStatus } = require("../utils/proxyPool");
 
   const components = {
     mongodb: mongoUp ? "up" : "down",
@@ -71,7 +72,7 @@ const readinessHandler = async (req, res) => {
   res.status(ready ? 200 : 503).json({
     success: ready,
     message: ready ? "Service is ready" : "Service is not ready",
-    data: { components, commit },
+    data: { components, commit, proxyPool: getStatus() },
   });
 };
 

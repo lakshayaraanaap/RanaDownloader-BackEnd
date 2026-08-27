@@ -289,36 +289,49 @@ async function ytDlpGetInfo(url, platformKey) {
   // Add auth flags (cookies only; rotating proxy is injected per-call below)
   flags.push(...getAuthFlags());
 
-  try {
-    const { stdout } = await execFileAsync("yt-dlp", [
-      ...flags,
+  // Rumble hard-blocks datacenter IPs (Render/Railway) with barely a TLS handshake,
+  // so when the pool has a verified proxy we skip the doomed direct attempt and
+  // route through the proxy from the start.
+  const { getProxyFlags } = require("../utils/proxyPool");
+  const preChosenProxy = platformKey === "RUMBLE" ? getProxyFlags() : [];
+  const firstFlags = preChosenProxy.length ? [...flags, ...preChosenProxy] : flags;
+
+  const run = (ff, timeout) =>
+    execFileAsync("yt-dlp", [
+      ...ff,
       "--dump-json",
       "--no-download",
       "--no-warnings",
       "--no-playlist",
       url,
-    ], { timeout: 45000, maxBuffer: 10 * 1024 * 1024 });
+    ], { timeout, maxBuffer: 10 * 1024 * 1024 });
 
+  try {
+    const { stdout } = await run(firstFlags, 45000);
     const result = parseYtDlpJson(stdout);
     // Cache the result
     metadataCache.set(cacheKey, result);
     return result;
   } catch (err) {
+    // Any platform: a failed direct attempt is usually a datacenter IP block
+    // rather than a content problem — retry once on a fresh rotating proxy
+    // before reporting failure. (YouTube additionally falls into the ladder.)
+    if (preChosenProxy.length === 0 && platformKey !== "YOUTUBE") {
+      const proxyFlags = getProxyFlags();
+      if (proxyFlags.length) {
+        const { stdout } = await run([...flags, ...proxyFlags], 60000);
+        const result = parseYtDlpJson(stdout);
+        metadataCache.set(cacheKey, result);
+        return result;
+      }
+    }
     if (platformKey !== "YOUTUBE" || !isYoutubeBotBlock(err.stderr || err.message)) {
       throw err;
     }
     for (let i = 0; i < YOUTUBE_BOT_RETRY_LADDER.length; i++) {
       logger.warn(`YouTube bot-check hit — retrying with ${YOUTUBE_BOT_RETRY_LADDER[i][1]}`);
       try {
-        const { stdout } = await execFileAsync("yt-dlp", [
-          ...withProxy(flags),
-          ...YOUTUBE_BOT_RETRY_LADDER[i],
-          "--dump-json",
-          "--no-download",
-          "--no-warnings",
-          "--no-playlist",
-          url,
-        ], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 });
+        const { stdout } = await run([...withProxy(flags), ...YOUTUBE_BOT_RETRY_LADDER[i]], 60000);
         const result = parseYtDlpJson(stdout);
         // Cache the result from retry as well
         metadataCache.set(cacheKey, result);

@@ -310,6 +310,19 @@ function ensureWarm() {
   refreshPool(false).catch(() => {});
 }
 
+// Expose pool state for /ready so deploy-state is verifiable from outside the
+// box (how many verified proxies, when the last refresh ran, etc.).
+function getStatus() {
+  return {
+    enabled: !FORCE_OFF && !getManualProxy(),
+    verified: pool.length,
+    target: POOL_TARGET,
+    cache: readCache().length,
+    lastRefreshAgoSec: lastRefresh ? Math.round((Date.now() - lastRefresh) / 1000) : null,
+    off: FORCE_OFF,
+  };
+}
+
 let idx = 0;
 
-module.exports = { getProxyFlags, ensureWarm, refreshPool, fetchCandidates };
+module.exports = { getProxyFlags, ensureWarm, refreshPool, fetchCandidates, getStatus };
