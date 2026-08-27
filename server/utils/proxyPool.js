@@ -43,7 +43,7 @@ const POOL_TARGET = parseInt(process.env.PROXY_POOL_SIZE, 10) || 5;
 // entries time out), so we bound it to keep startup and refresh snappy.
 // Small instances (Render free: 512MB) shouldn't spawn bursty short-lived
 // probes, so the default is intentionally conservative.
-const REFRESH_BUDGET_MS = parseInt(process.env.PROXY_REFRESH_BUDGET, 10) || 30000;
+const REFRESH_BUDGET_MS = parseInt(process.env.PROXY_REFRESH_BUDGET, 10) || 45000;
 
 // Whether proxy routing is force-disabled (e.g. YTDLP_PROXY already set manually).
 const FORCE_OFF = /^(1|true|yes)$/i.test(process.env.PROXY_POOL_OFF || "");
@@ -149,29 +149,6 @@ async function fetchCandidates() {
   return Array.from(new Set(all));
 }
 
-// ---- probing ----------------------------------------------------------------
-
-// The authoritative check: a real yt-dlp smoke test against a public short
-// video. This is the only test that matters — raw CONNECT probes pass many
-// proxies that break YouTube's TLS/API handshake, and vice versa some of the
-// application's proxies (like the seeds here) genuinely work for yt-dlp but
-// fail naive socket-level CONNECT tunnels. So we use yt-dlp as ground truth.
-function ytdlpProbe(proxyUrl, timeoutMs) {
-  return new Promise((resolve) => {
-    execFileAsync("yt-dlp", [
-      "--proxy", proxyUrl,
-      "--simulate",
-      "--no-download",
-      "--no-warnings",
-      "--no-playlist",
-      "--socket-timeout", "10",
-      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-    ], { timeout: timeoutMs })
-      .then(() => resolve(true))
-      .catch(() => resolve(false));
-  });
-}
-
 // ---- pool management ---------------------------------------------------------
 
 // Build the candidate set: seed proxies + cached survivors first (cheap,
@@ -187,11 +164,42 @@ async function buildCandidateSet() {
   return Array.from(new Set([...seeds, ...cached, ...fromLists.slice(0, tailLimit)]));
 }
 
-// Stage: real yt-dlp YouTube smoke test (the authoritative check). Many proxies
-// pass raw CONNECT but break YouTube's TLS/API handshake, so we verify with the
-// exact tool the app uses. Early-exits once POOL_TARGET is reached, and stops
-// once every buffered candidate has been tried.
-const PROBE_YTDLP_TIMEOUT = parseInt(process.env.PROXY_YTDLP_PROBE_TIMEOUT, 10) || 20000;
+// The authoritative check: a real yt-dlp smoke test. Different platforms block
+// different proxy IPs, so a proxy that fails YouTube may still rescue Vimeo,
+// Rumble or TikTok — a proxy passes if yt-dlp extracts ANY target below. Never
+// a raw socket CONNECT probe: naive tunnels misjudge proxies that break or fix
+// the real TLS/API handshake per-platform.
+const PROBE_YTDLP_TIMEOUT = parseInt(process.env.PROXY_YTDLP_PROBE_TIMEOUT, 10) || 25000;
+const PROBE_TARGETS = [
+  ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "YouTube"],
+  ["https://vimeo.com/76979871", "Vimeo"],
+  ["https://www.tiktok.com/@scout2015/video/6718335390845095173", "TikTok"],
+];
+
+function ytdlpProbe(proxyUrl, timeoutMs) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    (async () => {
+      for (const [target] of PROBE_TARGETS) {
+        if (Date.now() > deadline) break;
+        try {
+          await execFileAsync("yt-dlp", [
+            "--proxy", proxyUrl,
+            "--simulate",
+            "--no-download",
+            "--no-warnings",
+            "--no-playlist",
+            "--socket-timeout", "10",
+            target,
+          ], { timeout: Math.max(1, deadline - Date.now()) });
+          resolve(true);
+          return;
+        } catch {}
+      }
+      resolve(false);
+    })();
+  });
+}
 
 async function ytdlpFilter(candidates) {
   const results = [];
@@ -217,7 +225,7 @@ async function ytdlpFilter(candidates) {
     }
   }
   const workers = [];
-  for (let i = 0; i < 3; i++) workers.push(worker());
+  for (let i = 0; i < 4; i++) workers.push(worker());
   await Promise.all(workers);
   // We may have fewer than POOL_TARGET within budget — still usable.
   return results.slice(0, POOL_TARGET);
@@ -294,8 +302,8 @@ function getProxyFlags() {
 }
 
 // Warm the pool lazily on first use; never blocks readiness (fire-and-forget).
-// After an empty result we back off 5 minutes so we don't burn CPU/network
-// refreshing on every yt-dlp call while the free lists are junk.
+// Free lists churn fast — after an empty result we back off 90s (not minutes)
+// so a bad window self-heals quickly without hammering CPU/network on every call.
 function ensureWarm() {
   if (FORCE_OFF) return;
   if (getManualProxy()) return;
@@ -305,7 +313,7 @@ function ensureWarm() {
     if (now - lastRefresh > 5 * 60 * 1000) refreshPool(false).catch(() => {});
     return;
   }
-  if (now - lastEmptyAttempt < 5 * 60 * 1000) return;
+  if (now - lastEmptyAttempt < 90 * 1000) return;
   lastEmptyAttempt = now;
   refreshPool(false).catch(() => {});
 }
