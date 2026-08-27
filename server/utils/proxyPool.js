@@ -96,6 +96,23 @@ let lastEmptyAttempt = 0;
 let refreshCount = 0;
 let refreshPromise = null;
 
+// Proxies that recently failed a real request go into a short cooldown so
+// round-robin rotation doesn't keep handing out the same dead proxy while a
+// better one sits unused. Exposing them here lets the media pipeline report a
+// concrete failure back instead of only trusting the (expensive) warm-up probe.
+const failedAt = new Map(); // proxyUrl -> timestamp when it was marked dead
+const PROXY_COOLDOWN_LASTS = 45 * 1000;
+function markProxyFailed(url) {
+  failedAt.set(url, Date.now());
+  // Drop it from the live pool too, so rotation stops serving it immediately;
+  // the next refresh re-probes everything and it can come back if it recovers.
+  pool = pool.filter((u) => u !== url);
+}
+function isInCooldown(url) {
+  const t = failedAt.get(url);
+  return !!t && Date.now() - t < PROXY_COOLDOWN_LASTS;
+}
+
 // ---- persistent cache ---------------------------------------------------------
 
 function readCache() {
@@ -310,15 +327,16 @@ function getManualProxy() {
 // Public: returns ["--proxy", "http://...", ], or [] to go direct.
 // YouTube is included (over the old "exclude YouTube" rule) because a working
 // proxy is precisely what defeats the datacenter bot-check. If the operator set
-// YTDLP_PROXY manually we respect that exclusively. If the pool isn't warm we
-// trigger a background refresh and return [] so the caller still tries direct.
+// YTDLP_PROXY manually we respect that exclusively. If the pool isn't warm (or
+// every member is in a post-failure cooldown) we trigger a background refresh
+// and return [] so the caller still tries direct rather than failing hard.
 function getProxyFlags() {
   if (FORCE_OFF) return [];
   const manual = getManualProxy();
   if (manual) return ["--proxy", manual];
-  if (pool.length === 0) {
-    // Kick a refresh; return [] so the yt-dlp call still runs (direct) rather
-    // than failing. Once the pool warms, subsequent calls get a proxy.
+  // Drop any pool member still in cooldown from this round.
+  const live = pool.filter((u) => !isInCooldown(u));
+  if (live.length === 0) {
     ensureWarm();
     return [];
   }
@@ -327,7 +345,7 @@ function getProxyFlags() {
     refreshPool(false).catch(() => {});
   }
   // Rotate round-robin so we don't hammer one proxy.
-  const url = pool[idx++ % pool.length];
+  const url = live[idx++ % live.length];
   return ["--proxy", url];
 }
 
@@ -343,7 +361,7 @@ function ensureWarm() {
     if (now - lastRefresh > 5 * 60 * 1000) refreshPool(false).catch(() => {});
     return;
   }
-  if (now - lastEmptyAttempt < 90 * 1000) return;
+  if (now - lastEmptyAttempt < 30 * 1000) return;
   lastEmptyAttempt = now;
   refreshPool(false).catch(() => {});
 }
@@ -365,4 +383,4 @@ function getStatus() {
 
 let idx = 0;
 
-module.exports = { getProxyFlags, ensureWarm, refreshPool, fetchCandidates, getStatus };
+module.exports = { getProxyFlags, ensureWarm, refreshPool, fetchCandidates, getStatus, markProxyFailed };

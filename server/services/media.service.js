@@ -294,7 +294,7 @@ async function ytDlpGetInfo(url, platformKey) {
   // rotating pool from the FIRST attempt — a working proxy defeats the datacenter
   // bot-check — instead of a doomed direct call. Everything else stays direct
   // first (fast on non-datacenter deploys) and falls back to a proxy on failure.
-  const { getProxyFlags } = require("../utils/proxyPool");
+  const { getProxyFlags, markProxyFailed } = require("../utils/proxyPool");
   const proxyOnFirstTry = ["RUMBLE", "YOUTUBE", "INSTAGRAM", "VK"].includes(platformKey)
     ? getProxyFlags()
     : [];
@@ -310,24 +310,38 @@ async function ytDlpGetInfo(url, platformKey) {
       url,
     ], { timeout, maxBuffer: 10 * 1024 * 1024 });
 
-  // Ordered attempts for this URL. Later attempts only run after earlier ones
-  // fail, so a successful direct hit (non-datacenter deploy) is never delayed.
+  // Build the ordered attempts. Later attempts only run after earlier ones fail,
+  // so a successful direct hit (non-datacenter deploy) is never delayed.
   const attemptList = [];
   attemptList.push({ flags: firstFlags, timeout: 45000 });
-  // YouTube: retries on a FRESH rotating proxy + progressively wider player
-  // client sets. Triggered on ANY failure, not just a recognized bot-banner —
-  // datacenter blocks can surface as HTTP 403, empty format lists, etc.
   if (platformKey === "YOUTUBE") {
-    for (const rung of YOUTUBE_BOT_RETRY_LADDER) {
-      attemptList.push({ flags: [...withProxy(flags), ...rung], timeout: 60000 });
+    // YouTube: run the wide player-client ladder against SEVERAL distinct fresh
+    // rotating proxies (then direct as a final fallback). Free proxy pools die
+    // fast, so retrying only one proxy is often not enough — cycling raises the
+    // odds a live one is reached. Each failed proxy is reported back to the pool
+    // so rotation stops handing it out.
+    const seen = new Set();
+    const maxProxyTries = 3;
+    for (let round = 0; round < maxProxyTries; round++) {
+      const pf = getProxyFlags();
+      if (!pf.length) break;
+      const proxyUrl = pf[pf.length - 1];
+      if (seen.has(proxyUrl)) continue;
+      seen.add(proxyUrl);
+      for (const rung of YOUTUBE_BOT_RETRY_LADDER) {
+        attemptList.push({ flags: [...flags, ...pf, ...rung], timeout: 60000, proxyUrl });
+      }
     }
+    // Final direct attempt (in case the server IP is fine and only the proxies
+    // are bad — or the earlier direct attempt was pre-empted by a proxy).
+    attemptList.push({ flags: [...flags], timeout: 45000 });
   } else if (proxyOnFirstTry.length === 0) {
     // Any other platform: a failed direct attempt is usually a datacenter IP
     // block rather than a content problem — retry once on a fresh rotating
     // proxy before reporting failure.
     const freshProxy = getProxyFlags();
     if (freshProxy.length) {
-      attemptList.push({ flags: [...flags, ...freshProxy], timeout: 60000 });
+      attemptList.push({ flags: [...flags, ...freshProxy], timeout: 60000, proxyUrl: freshProxy[freshProxy.length - 1] });
     }
   }
 
@@ -340,7 +354,8 @@ async function ytDlpGetInfo(url, platformKey) {
       return result;
     } catch (err) {
       lastErr = err;
-      const route = attempt.flags.some((f) => f === "--proxy") ? "via proxy" : "direct";
+      if (attempt.proxyUrl) markProxyFailed(attempt.proxyUrl);
+      const route = attempt.proxyUrl ? `via proxy ${attempt.proxyUrl}` : "direct";
       logger.warn(`yt-dlp metadata ${platformKey} ${route} failed: ${(err.stderr || err.message || "").slice(0, 160)}`);
     }
   }

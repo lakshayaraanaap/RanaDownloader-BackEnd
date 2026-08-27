@@ -81,7 +81,8 @@ Edit `.env` with your values:
 | `YTDLP_PROXY` | Static proxy `http://user:pass@host:port`; when set, rotation is bypassed | (none) |
 | `PROXY_LIST_URLS` | Comma-separated free-proxy list URLs to aggregate | 9 quality-ordered sources |
 | `PROXY_POOL_SIZE` | Working proxies kept in the rotating pool | `5` |
-| `PROXY_REFRESH_BUDGET` | ms budget for one pool re-verify | `45000` |
+| `PROXY_REFRESH_BUDGET` | ms budget for one pool re-verify | `120000` |
+| `PROXY_PROBE_WORKERS` | Concurrent yt-dlp smoke tests during a refresh | `6` |
 | `PROXY_POOL_TTL` | ms after which the pool is re-probed | `600000` |
 | `PROXY_POOL_OFF` | `1` disables proxy rotation (always go direct) | `0` |
 
