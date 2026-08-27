@@ -41,7 +41,9 @@ const PROXY_LIST = (SOURCES_ENV ? SOURCES_ENV.split(",").filter(Boolean) : PROXY
 const POOL_TARGET = parseInt(process.env.PROXY_POOL_SIZE, 10) || 5;
 // Hard budget (ms) for a single refresh. Free-proxy probing is slow (many dead
 // entries time out), so we bound it to keep startup and refresh snappy.
-const REFRESH_BUDGET_MS = parseInt(process.env.PROXY_REFRESH_BUDGET, 10) || 45000;
+// Small instances (Render free: 512MB) shouldn't spawn bursty short-lived
+// probes, so the default is intentionally conservative.
+const REFRESH_BUDGET_MS = parseInt(process.env.PROXY_REFRESH_BUDGET, 10) || 30000;
 
 // Whether proxy routing is force-disabled (e.g. YTDLP_PROXY already set manually).
 const FORCE_OFF = /^(1|true|yes)$/i.test(process.env.PROXY_POOL_OFF || "");
@@ -215,7 +217,7 @@ async function ytdlpFilter(candidates) {
     }
   }
   const workers = [];
-  for (let i = 0; i < 6; i++) workers.push(worker());
+  for (let i = 0; i < 3; i++) workers.push(worker());
   await Promise.all(workers);
   // We may have fewer than POOL_TARGET within budget — still usable.
   return results.slice(0, POOL_TARGET);

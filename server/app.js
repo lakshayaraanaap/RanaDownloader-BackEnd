@@ -91,9 +91,11 @@ app.use(generalLimiter);
 
 // Health check endpoint (liveness only — no dependency checks)
 app.get("/health", (req, res) => {
+  const { commit } = require("./config/buildInfo");
   res.status(200).json({
     success: true,
     message: "RanaDownloader API is running",
+    data: { commit },
   });
 });
 

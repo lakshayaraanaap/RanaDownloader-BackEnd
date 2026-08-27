@@ -57,6 +57,8 @@ const readinessHandler = async (req, res) => {
   const mongoUp = mongoose.connection.readyState === 1;
   const deps = await checkDependencies();
 
+  const { commit } = require("../config/buildInfo");
+
   const components = {
     mongodb: mongoUp ? "up" : "down",
     ytdlp: deps.ytdlp || "missing",
@@ -69,7 +71,7 @@ const readinessHandler = async (req, res) => {
   res.status(ready ? 200 : 503).json({
     success: ready,
     message: ready ? "Service is ready" : "Service is not ready",
-    data: { components },
+    data: { components, commit },
   });
 };
 
