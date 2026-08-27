@@ -14,6 +14,13 @@ const errorHandler = (err, req, res, _next) => {
   if (!error.statusCode && err.statusCode) error.statusCode = err.statusCode;
   if (!error.statusCode && err.status) error.statusCode = err.status;
 
+  // Handle JSON parse errors from body-parser
+  if (err instanceof SyntaxError &&
+      (err.message.includes('Unexpected token') && err.message.includes('JSON') ||
+       err.type === 'entity.parse.failed')) {
+    error = { statusCode: 400, message: 'Invalid JSON payload' };
+  }
+
   // PayloadTooLargeError and friends expose a type like "entity.too.large"
   if (err.type === "entity.too.large") {
     error.statusCode = 413;

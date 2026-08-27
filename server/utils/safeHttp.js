@@ -4,6 +4,7 @@ const fs = require("fs");
 const { assertPublicHttpUrl, makeGuardedLookup } = require("./ssrfGuard");
 const { AppError } = require("./errorFormatter");
 const { limits } = require("../config/limits");
+const logger = require("../utils/logger");
 
 /**
  * Central SSRF-guarded HTTP client.
@@ -151,7 +152,9 @@ async function ssrfToFile(urlString, outputPath, opts = {}) {
   return new Promise((resolve, reject) => {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       destroyQuietly(res);
-      try { fs.unlinkSync(outputPath); } catch {}
+      try { fs.unlinkSync(outputPath); } catch (err) {
+        logger.warn(`Failed to cleanup output file ${outputPath}: ${err.message}`);
+      }
       reject(new AppError(`Failed to download media (HTTP ${res.statusCode})`, 500));
       return;
     }

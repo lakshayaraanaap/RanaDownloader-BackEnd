@@ -13,7 +13,8 @@ function startTmpJanitor() {
     let files;
     try {
       files = fs.readdirSync(dir);
-    } catch {
+    } catch (err) {
+      logger.warn(`Failed to read uploads directory for janitor: ${err.message}`);
       return;
     }
     const cutoff = Date.now() - 60 * 60 * 1000;
@@ -22,7 +23,9 @@ function startTmpJanitor() {
       const p = path.join(dir, f);
       try {
         if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
-      } catch {}
+      } catch (err) {
+        logger.warn(`Failed to delete old file ${p}: ${err.message}`);
+      }
     }
   }, 15 * 60 * 1000).unref();
 }
@@ -30,6 +33,25 @@ function startTmpJanitor() {
 const startServer = async () => {
   try {
     await connectDB();
+
+    // Verify FFmpeg and FFprobe are available on startup
+    const { ffmpegBin } = require("./utils/ffmpegPath");
+    const { execFile } = require("child_process");
+    const { promisify } = require("util");
+    const execFileAsync = promisify(execFile);
+    const verifyFFmpeg = async () => {
+      try {
+        await execFileAsync(ffmpegBin("ffmpeg"), ["-version"]);
+        await execFileAsync(ffmpegBin("ffprobe"), ["-version"]);
+        logger.info("FFmpeg and FFprobe are available");
+      } catch (err) {
+        logger.error(`FFmpeg or FFprobe not found: ${err.message}. Please ensure they are installed and in PATH, or set FFMPEG_PATH in .env`);
+        logger.error("FFmpeg is required for this application to function correctly. Exiting.");
+        process.exit(1);
+      }
+    };
+    await verifyFFmpeg();
+
     startTmpJanitor();
 
     const server = app.listen(env.PORT, () => {

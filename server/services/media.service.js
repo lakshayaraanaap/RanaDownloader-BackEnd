@@ -1015,11 +1015,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         const { extractSnapchatAudio } = snapchatService;
         await extractSnapchatAudio(tmpVideo, outputPath);
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
-        try { fs.unlinkSync(outputPath); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+        try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
         throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
       }
-      try { fs.unlinkSync(tmpVideo); } catch {}
+      try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
       return {
         stream: fs.createReadStream(outputPath),
         title: "download",
@@ -1087,11 +1087,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         const { extractSnapchatAudio } = require("./snapchat.service");
         await extractSnapchatAudio(tmpVideo, outputPath);
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
-        try { fs.unlinkSync(outputPath); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+        try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
         throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
       }
-      try { fs.unlinkSync(tmpVideo); } catch {}
+      try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
     }
 
@@ -1187,11 +1187,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         }
         await extractSnapchatAudio(tmpVideo, outputPath);
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
-        try { fs.unlinkSync(outputPath); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+        try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
         throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
       }
-      try { fs.unlinkSync(tmpVideo); } catch {}
+      try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
     }
 
@@ -1246,11 +1246,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
           await downloadRumbleMedia(sourceFormat, tmpVideo);
           await extractSnapchatAudio(tmpVideo, outputPath);
         } catch (err) {
-          try { fs.unlinkSync(tmpVideo); } catch {}
-          try { fs.unlinkSync(outputPath); } catch {}
+          try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+          try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
           throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
         }
-        try { fs.unlinkSync(tmpVideo); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
       }
 
@@ -1295,7 +1295,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
           await downloadRumbleFile(matched._directUrl, tmpVideo);
         }
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
         throw err;
       }
       if (mode === "audio") {
@@ -1303,11 +1303,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         try {
           await extractSnapchatAudio(tmpVideo, outputPath);
         } catch (err) {
-          try { fs.unlinkSync(tmpVideo); } catch {}
-          try { fs.unlinkSync(outputPath); } catch {}
+          try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+          try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
           throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
         }
-        try { fs.unlinkSync(tmpVideo); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
       }
       return { stream: fs.createReadStream(tmpVideo), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: tmpVideo };
@@ -1356,7 +1356,7 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
           await downloadDailymotionFile(matched._directUrl, tmpVideo);
         }
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
         throw err;
       }
       if (mode === "audio") {
@@ -1364,11 +1364,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         try {
           await extractSnapchatAudio(tmpVideo, outputPath);
         } catch (err) {
-          try { fs.unlinkSync(tmpVideo); } catch {}
-          try { fs.unlinkSync(outputPath); } catch {}
+          try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+          try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
           throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
         }
-        try { fs.unlinkSync(tmpVideo); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
         return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
       }
       return { stream: fs.createReadStream(tmpVideo), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: tmpVideo };
@@ -1414,11 +1414,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
         await downloadThreadsFile(sourceFormat._directUrl, tmpVideo);
         await extractSnapchatAudio(tmpVideo, outputPath);
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
-        try { fs.unlinkSync(outputPath); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+        try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
         throw err instanceof AppError ? err : new AppError(`Failed to extract audio: ${err.message}`, 500);
       }
-      try { fs.unlinkSync(tmpVideo); } catch {}
+      try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "m4a", mimeType: "audio/mp4" }, filePath: outputPath };
     }
 
@@ -1445,11 +1445,11 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
           await execFileAsync(ffmpegBinPath, ["-y", "-i", tmpVideo, "-vf", `scale=-2:${targetH}`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", outputPath], { timeout: 300000 });
         }
       } catch (err) {
-        try { fs.unlinkSync(tmpVideo); } catch {}
-        try { fs.unlinkSync(outputPath); } catch {}
+        try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
+        try { fs.unlinkSync(outputPath); } catch (err) { logger.warn(`Failed to delete file ${outputPath}: ${err.message}`); }
         throw new AppError(`Failed to transcode video: ${err.message}`, 500);
       }
-      try { fs.unlinkSync(tmpVideo); } catch {}
+      try { fs.unlinkSync(tmpVideo); } catch (err) { logger.warn(`Failed to delete file ${tmpVideo}: ${err.message}`); }
       return { stream: fs.createReadStream(outputPath), title: "download", format: { container: "mp4", mimeType: "video/mp4" }, filePath: outputPath };
     }
 
@@ -1740,9 +1740,9 @@ const getStream = async (url, quality, mode, extra) => {
   const result = await getStreamInternal(url, quality, mode, extra);
   if (result.filePath) {
     let stat = null;
-    try { stat = fs.statSync(result.filePath); } catch {}
+    try { stat = fs.statSync(result.filePath); } catch (err) { logger.warn(`Failed to stat file ${result.filePath}: ${err.message}`); }
     if (stat && stat.size > limits.maxDownloadBytes) {
-      try { fs.unlinkSync(result.filePath); } catch {}
+      try { fs.unlinkSync(result.filePath); } catch (err) { logger.warn(`Failed to delete file ${result.filePath}: ${err.message}`); }
       throw new AppError("Media exceeds the maximum allowed download size", 413);
     }
     if (mode !== "image") {

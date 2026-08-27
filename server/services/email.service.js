@@ -6,6 +6,14 @@ let transporter = null;
 
 const getTransporter = () => {
   if (!transporter) {
+    // If SMTP is not configured, return a mock transporter that resolves immediately
+    if (!env.SMTP_HOST) {
+      logger.warn('SMTP not configured – emails are disabled in this environment');
+      transporter = {
+        sendMail: () => Promise.resolve({ messageId: 'mock' })
+      };
+      return transporter;
+    }
     transporter = nodemailer.createTransport({
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,

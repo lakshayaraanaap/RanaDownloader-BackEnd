@@ -39,7 +39,7 @@ const generateRefreshToken = (userId, tokenVersion = 0) => {
 const verifyAccessToken = (token) => {
   try {
     return jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] });
-  } catch (error) {
+  } catch {
     throw new AppError("Invalid or expired access token", 401);
   }
 };
@@ -50,7 +50,7 @@ const verifyAccessToken = (token) => {
 const verifyRefreshToken = (token) => {
   try {
     return jwt.verify(token, env.JWT_REFRESH_SECRET, { algorithms: ["HS256"] });
-  } catch (error) {
+  } catch {
     throw new AppError("Invalid or expired refresh token", 401);
   }
 };
