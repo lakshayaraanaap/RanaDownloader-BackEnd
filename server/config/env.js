@@ -73,6 +73,22 @@ const env = {
   YTDLP_COOKIES_FILE: process.env.YTDLP_COOKIES_FILE || "",
   INSTAGRAM_COOKIE: process.env.INSTAGRAM_COOKIE || "",
   YTDLP_PROXY: process.env.YTDLP_PROXY || "",
+
+  // Cobalt integration (https://github.com/imputnet/cobalt)
+  // COBALT_API_URL: Base URL for Cobalt instance (e.g., http://localhost:9000/)
+  // COBALT_API_KEY: API key UUID assigned by the instance's keys.json
+  // COBALT_TIMEOUT: Request timeout in milliseconds (default: 30000)
+  // COBALT_PLATFORMS: Comma-separated list of platforms to route to Cobalt
+  // COBALT_VIDEO_QUALITY: Preferred video quality sent to Cobalt (default: 1080)
+  // COBALT_FALLBACK_ENABLED: Enable Cobalt as fallback when yt-dlp fails (default: true)
+  COBALT_API_URL: process.env.COBALT_API_URL || "",
+  COBALT_API_KEY: process.env.COBALT_API_KEY || "",
+  COBALT_TIMEOUT: parseInt(process.env.COBALT_TIMEOUT, 10) || 30000,
+  COBALT_PLATFORMS:
+    process.env.COBALT_PLATFORMS ||
+    "youtube,instagram,twitter,facebook,pinterest,reddit,snapchat,tiktok,vimeo,dailymotion,twitch,bilibili,vk,bluesky,loom,newgrounds,okru,rutube,soundcloud,streamable,tumblr",
+  COBALT_VIDEO_QUALITY: process.env.COBALT_VIDEO_QUALITY || "1080",
+  COBALT_FALLBACK_ENABLED: /^(1|true|yes)$/i.test(process.env.COBALT_FALLBACK_ENABLED || "true"),
 };
 
 // Hugging Face Spaces (and similar) expose secrets only as env vars. When the

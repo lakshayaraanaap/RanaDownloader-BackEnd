@@ -173,6 +173,52 @@ module.exports = {
         /^(https?:\/\/)?bsky\.app\/profile\/[\w.:-]+\/post\/[\w-]+/,
       ],
     },
+    LOOM: {
+      name: "Loom",
+      patterns: [
+        /^(https?:\/\/)?(www\.|app\.)?loom\.com\/share\/[a-zA-Z0-9?=&_-]+/,
+      ],
+    },
+    NEWGROUNDS: {
+      name: "Newgrounds",
+      patterns: [
+        /^(https?:\/\/)?(www\.)?newgrounds\.com\/(portal|movies|audio|art)\/view\/(?:[\w-]+\/)?\d+/,
+        /^(https?:\/\/)?(www\.)?newgrounds\.com\/audio\/listen\/\d+/,
+      ],
+    },
+    OKRU: {
+      name: "Ok.ru",
+      patterns: [
+        /^(https?:\/\/)?(www\.|m\.|mobile\.)?ok\.ru\/(?:video|videoembed)\/\d+/,
+        /^(https?:\/\/)?(www\.|m\.|mobile\.)?odnoklassniki\.ru\/(?:video|videoembed)\/\d+/,
+      ],
+    },
+    RUTUBE: {
+      name: "Rutube",
+      patterns: [
+        /^(https?:\/\/)?(www\.)?rutube\.ru\/video\/[a-f0-9]{32}/,
+        /^(https?:\/\/)?(www\.)?rutube\.ru\/video\/[a-z0-9]+/,
+      ],
+    },
+    SOUNDCLOUD: {
+      name: "SoundCloud",
+      patterns: [
+        /^(https?:\/\/)?(www\.|m\.)?soundcloud\.com\/[\w][\w-]*(?:\/[\w][\w-]*)+/,
+        /^(https?:\/\/)?on\.soundcloud\.com\/[A-Za-z0-9]+/,
+      ],
+    },
+    STREAMABLE: {
+      name: "Streamable",
+      patterns: [
+        /^(https?:\/\/)?(www\.)?streamable\.com\/[\w-]+/,
+      ],
+    },
+    TUMBLR: {
+      name: "Tumblr",
+      patterns: [
+        /^(https?:\/\/)?[\w-]+\.tumblr\.com\/post\/\d+/,
+      ],
+    },
   },
 
   PAGINATION: {

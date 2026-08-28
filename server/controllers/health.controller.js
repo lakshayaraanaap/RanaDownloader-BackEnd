@@ -60,12 +60,21 @@ const readinessHandler = async (req, res) => {
   const { commit } = require("../config/buildInfo");
   const { getStatus } = require("../utils/proxyPool");
 
+  let cobalt = "disabled";
+  try {
+    const { cobaltService } = require("../services/cobalt.service");
+    cobalt = cobaltService.isEnabled() ? (await cobaltService.healthCheck() ? "ok" : "down") : "disabled";
+  } catch {
+    cobalt = "disabled";
+  }
+
   const components = {
     mongodb: mongoUp ? "up" : "down",
     ytdlp: deps.ytdlp || "missing",
     ffmpeg: deps.ffmpeg ? "ok" : "missing",
     ffprobe: deps.ffprobe ? "ok" : "missing",
     chromium: deps.chrome || "missing",
+    cobalt,
   };
 
   const ready = mongoUp && Boolean(deps.ytdlp) && Boolean(deps.ffmpeg);

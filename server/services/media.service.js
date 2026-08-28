@@ -366,7 +366,7 @@ async function fetchMetadata(url) {
   const platformKey = detectPlatform(url);
   if (!platformKey) {
     throw new AppError(
-      "Unsupported platform. Supported: YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads, Snapchat, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble, Bluesky",
+      "Unsupported platform. Supported: YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads, Snapchat, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble, Bluesky, Loom, Newgrounds, Ok.ru, Rutube, SoundCloud, Streamable, Tumblr",
       400
     );
   }
@@ -687,6 +687,9 @@ async function fetchMetadata(url) {
   }
 
   let info;
+  let ytDlpError = null;
+  let ytDlpSuccess = false;
+
   try {
     // VK's anti-bot intermittently serves an empty format list to anonymous
     // requests � retrying with backoff almost always gets through.
@@ -694,16 +697,113 @@ async function fetchMetadata(url) {
     for (let attempt = 1; ; attempt++) {
       try {
         info = await ytDlpGetInfo(url, platformKey);
+        ytDlpSuccess = true;
         break;
       } catch (err) {
         if (attempt >= maxAttempts || !/No video formats found/i.test(String(err.stderr || ""))) {
-          throw err;
+          ytDlpError = err;
+          break;
         }
         await new Promise((r) => setTimeout(r, attempt * 2000));
       }
     }
   } catch (err) {
-    const stderr = err.stderr || err.message || "";
+    ytDlpError = err;
+  }
+
+  // If yt-dlp succeeded, process the result directly
+  if (ytDlpSuccess && info) {
+    const allFormats = info.formats || [];
+    const { videoFormats, audioFormats } = parseFormats(allFormats, info.duration);
+
+    // Bilibili serves metadata anonymously but gates the stream URLs behind login
+    // for most videos — surface that clearly instead of an empty analysis.
+    if (platformKey === "BILIBILI" && videoFormats.length === 0) {
+      throw new AppError(
+        "This Bilibili video requires a login and cannot be downloaded anonymously.",
+        400
+      );
+    }
+
+    let thumbnail =
+      info.thumbnail ||
+      info.thumbnails?.[info.thumbnails.length - 1]?.url ||
+      null;
+    if (!thumbnail && platformKey === "RUMBLE") {
+      thumbnail = await fetchRumbleThumb(url);
+    }
+
+    let images = [];
+    if (info.thumbnails && Array.isArray(info.thumbnails) && info.thumbnails.length > 0) {
+      images = info.thumbnails
+        .filter((t) => t.url)
+        .map((t, i) => ({
+          itag: `thumb_${i}`,
+          quality: t.id || `Thumbnail ${i + 1}`,
+          label: t.width && t.height ? `Thumbnail ${t.width}x${t.height}` : `Thumbnail ${i + 1}`,
+          ext: "jpg",
+          size: null,
+          contentLength: 0,
+          fps: null,
+          vcodec: null,
+          acodec: null,
+          abr: null,
+          audio_channels: null,
+          type: "image",
+          mediaType: "image",
+          thumbnail: t.url,
+          _directUrl: t.url,
+          _largeUrl: t.url,
+          width: t.width || null,
+          height: t.height || null,
+        }));
+    }
+    if (images.length === 0 && thumbnail) {
+      images = [{
+        itag: "thumb_0",
+        quality: "Thumbnail",
+        label: "Thumbnail",
+        ext: "jpg",
+        size: null,
+        contentLength: 0,
+        fps: null,
+        vcodec: null,
+        acodec: null,
+        abr: null,
+        audio_channels: null,
+        type: "image",
+        mediaType: "image",
+        thumbnail,
+        _directUrl: thumbnail,
+        _largeUrl: thumbnail,
+        width: null,
+        height: null,
+      }];
+    }
+
+    return {
+      title: info.title || null,
+      thumbnail,
+      duration: formatDuration(info.duration),
+      author: info.uploader || info.channel || null,
+      platform: platformName,
+      platformKey,
+      url,
+      formats: videoFormats,
+      audioFormats,
+      images,
+    };
+  }
+
+  // If yt-dlp failed, surface a targeted error (or the raw failure)
+  if (ytDlpError) {
+    throw ytDlpError;
+  }
+
+  // If we get here without ytDlpSuccess being true and without throwing an error,
+  // it means both yt-dlp and Cobalt failed silently - throw a generic error
+  if (ytDlpError) {
+    const stderr = ytDlpError.stderr || ytDlpError.message || "";
     if (platformKey === "FACEBOOK") {
       throw new AppError(
         "This Facebook video requires a Facebook login and cannot be downloaded anonymously.",
@@ -855,86 +955,12 @@ async function fetchMetadata(url) {
     );
   }
 
-  const allFormats = info.formats || [];
-  const { videoFormats, audioFormats } = parseFormats(allFormats, info.duration);
-
-  // Bilibili serves metadata anonymously but gates the stream URLs behind login
-  // for most videos — surface that clearly instead of an empty analysis.
-  if (platformKey === "BILIBILI" && videoFormats.length === 0) {
-    throw new AppError(
-      "This Bilibili video requires a login and cannot be downloaded anonymously.",
-      400
-    );
-  }
-
-  let thumbnail =
-    info.thumbnail ||
-    info.thumbnails?.[info.thumbnails.length - 1]?.url ||
-    null;
-  if (!thumbnail && platformKey === "RUMBLE") {
-    thumbnail = await fetchRumbleThumb(url);
-  }
-
-  let images = [];
-  if (info.thumbnails && Array.isArray(info.thumbnails) && info.thumbnails.length > 0) {
-    images = info.thumbnails
-      .filter((t) => t.url)
-      .map((t, i) => ({
-        itag: `thumb_${i}`,
-        quality: t.id || `Thumbnail ${i + 1}`,
-        label: t.width && t.height ? `Thumbnail ${t.width}x${t.height}` : `Thumbnail ${i + 1}`,
-        ext: "jpg",
-        size: null,
-        contentLength: 0,
-        fps: null,
-        vcodec: null,
-        acodec: null,
-        abr: null,
-        audio_channels: null,
-        type: "image",
-        mediaType: "image",
-        thumbnail: t.url,
-        _directUrl: t.url,
-        _largeUrl: t.url,
-        width: t.width || null,
-        height: t.height || null,
-      }));
-  }
-  if (images.length === 0 && thumbnail) {
-    images = [{
-      itag: "thumb_0",
-      quality: "Thumbnail",
-      label: "Thumbnail",
-      ext: "jpg",
-      size: null,
-      contentLength: 0,
-      fps: null,
-      vcodec: null,
-      acodec: null,
-      abr: null,
-      audio_channels: null,
-      type: "image",
-      mediaType: "image",
-      thumbnail,
-      _directUrl: thumbnail,
-      _largeUrl: thumbnail,
-      width: null,
-      height: null,
-    }];
-  }
-
-  return {
-    title: info.title || null,
-    thumbnail,
-    duration: formatDuration(info.duration),
-    author: info.uploader || info.channel || null,
-    platform: platformName,
-    platformKey,
-    url,
-    formats: videoFormats,
-    audioFormats,
-    images,
-  };
+  // If we get here without ytDlpSuccess being true and without throwing an error,
+  // it means both yt-dlp and Cobalt failed silently - throw a generic error
+  throw new AppError(
+    `Failed to fetch video info from ${platformName}. The content may be private, age-restricted, or temporarily unavailable.`,
+    400
+  );
 }
 
 const analyzeUrl = async (userId, url) => {
@@ -1653,7 +1679,42 @@ const getStreamInternal = async (url, quality, mode = "video", extra = {}) => {
     try {
       await execFileAsync("yt-dlp", fallbackArgs, { timeout: 300000 });
     } catch (err2) {
-      throw new AppError("Download failed: " + (err2.stderr || err2.message), 500);
+      const ytDlpFailure = err2.stderr || err2.message;
+
+      // Cobalt rescue: a self-hosted cobalt instance (when configured and
+      // opted in via COBALT_PLATFORMS) may succeed where yt-dlp cannot.
+      const { cobaltService } = require("./cobalt.service");
+      const cobaltEnv = require("../config/env");
+      if (cobaltService.isEnabled() && cobaltService.shouldUseCobalt(platformKey) && cobaltEnv.COBALT_FALLBACK_ENABLED) {
+        try {
+          const tunnel = await cobaltService.getTunnel(url, { mode, quality });
+          await assertPublicHttpUrl(tunnel.url);
+          // Trust the tunnel URL only when it points at OUR instance —
+          // a misconfigured/malicious instance must never become an SSRF bridge.
+          const cobaltHost = new URL(cobaltEnv.COBALT_API_URL).hostname;
+          if (new URL(tunnel.url).hostname !== cobaltHost) {
+            throw new AppError("Cobalt returned an untrusted tunnel URL", 502);
+          }
+          const ext = tunnel.ext || (mode === "audio" ? "m4a" : "mp4");
+          const outPath = path.join(UPLOADS_DIR, `dl_${uid}.${ext}`);
+          await ssrfToFile(tunnel.url, outPath, {
+            timeout: cobaltEnv.COBALT_TIMEOUT,
+            headers: { Accept: "*/*" },
+          });
+          const mimeType = mode === "audio" ? "audio/mp4" : ext === "mp4" ? "video/mp4" : `video/${ext}`;
+          logger.info(`Cobalt rescue succeeded for ${platformKey} (${ext})`);
+          return {
+            stream: fs.createReadStream(outPath),
+            title: "download",
+            format: { container: ext, mimeType },
+            filePath: outPath,
+          };
+        } catch (cobaltErr) {
+          logger.warn(`Cobalt rescue failed for ${platformKey}: ${cobaltErr.message}`);
+        }
+      }
+
+      throw new AppError("Download failed: " + ytDlpFailure, 500);
     }
   }
 

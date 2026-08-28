@@ -37,3 +37,27 @@ services:
         value: /opt/render/project/src/bin
       - key: YTDLP_PROXY
         sync: false
+      # Cobalt (imputnet/cobalt) self-hosted download rescue.
+      # COBALT_API_URL: base URL of YOUR cobalt instance (the ranadownloader-cobalt
+      # service below). Render may append a hash to the URL after first deploy —
+      # verify the actual URL in the Dashboard (Service "cobalt" -> Settings) and
+      # update both API_URL in that service and this value if they differ.
+      # COBALT_API_KEY: UUID from cobalt/keys.json (Api-Key auth).
+      - key: COBALT_API_URL
+        value: https://ranadownloader-cobalt.onrender.com/
+      - key: COBALT_API_KEY
+        value: 5c8d54b2-5834-44ce-ab50-007b6bf71837
+  - type: web
+    name: ranadownloader-cobalt
+    runtime: docker
+    plan: free
+    dockerfilePath: cobalt/Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: API_URL
+        value: https://ranadownloader-cobalt.onrender.com/
+      - key: API_PORT
+        value: "9000"
+      - key: API_AUTH_REQUIRED
+        value: "1"

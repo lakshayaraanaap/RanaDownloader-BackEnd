@@ -35,6 +35,13 @@ const PLATFORM_DOMAINS = {
   VK: ["vk.com", "vkvideo.ru", "vk.ru"],
   RUMBLE: ["rumble.com"],
   BLUESKY: ["bsky.app"],
+  LOOM: ["loom.com"],
+  NEWGROUNDS: ["newgrounds.com"],
+  OKRU: ["ok.ru", "odnoklassniki.ru"],
+  RUTUBE: ["rutube.ru"],
+  SOUNDCLOUD: ["soundcloud.com"],
+  STREAMABLE: ["streamable.com"],
+  TUMBLR: ["tumblr.com"],
 };
 
 // Pre-compile all patterns once at module load.
