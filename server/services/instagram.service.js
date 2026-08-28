@@ -2,6 +2,7 @@ const { AppError } = require("../utils/errorFormatter");
 const logger = require("../utils/logger");
 const env = require("../config/env");
 const { ssrfBuffer, ssrfHead, ssrfPost, ssrfToFile } = require("../utils/safeHttp");
+const { normalizeHeight } = require("../utils/mediaFormat");
 const LRUCache = require("lru-cache").LRUCache;
 
 // Cache for HTTP GET responses (LRU cache with 500 entries, TTL of 5 minutes)
@@ -203,15 +204,6 @@ function extractVideoVersions(media) {
     }
   }
   return versions;
-}
-
-function normalizeHeight(h) {
-  if (!h) return null;
-  const standards = [144, 240, 360, 480, 720, 1080, 1440, 2160];
-  for (const s of standards) {
-    if (Math.abs(h - s) <= 10) return s;
-  }
-  return h;
 }
 
 async function tryGraphQLOverlay(shortcode) {

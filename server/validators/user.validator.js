@@ -1,8 +1,4 @@
-const Ajv = require("ajv");
-const addFormats = require("ajv-formats");
-
-const ajv = new Ajv({ allErrors: true });
-addFormats(ajv);
+const ajv = require("./ajv");
 
 // PUT /api/users/profile — all fields optional, but at least one must be
 // supplied so an empty PATCH is rejected.

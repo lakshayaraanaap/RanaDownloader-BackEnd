@@ -1,10 +1,17 @@
 const http = require("http");
 const https = require("https");
 const fs = require("fs");
+const { HttpsProxyAgent } = require("https-proxy-agent");
 const { assertPublicHttpUrl, makeGuardedLookup } = require("./ssrfGuard");
 const { AppError } = require("./errorFormatter");
 const { limits } = require("../config/limits");
 const logger = require("../utils/logger");
+const env = require("../config/env");
+
+// Optional outbound proxy (residential/ISP) routed through the same YTDLP_PROXY
+// used by yt-dlp so the entire scraped media exits from a trusted IP instead of
+// the datacenter. Empty string = direct connections (free-proxy pool fallback).
+const proxyAgent = env.YTDLP_PROXY ? new HttpsProxyAgent(env.YTDLP_PROXY) : null;
 
 /**
  * Central SSRF-guarded HTTP client.
@@ -62,15 +69,19 @@ async function ssrfRequest(urlString, opts = {}) {
 
     const res = await new Promise((resolve, reject) => {
       let settled = false;
+      const requestOptions = {
+        hostname: url.hostname,
+        port: url.port || undefined,
+        path: url.pathname + url.search,
+        method: method.toUpperCase(),
+        headers: { "User-Agent": DEFAULT_UA, ...headers },
+        lookup: guardedLookup,
+      };
+      if (proxyAgent) {
+        requestOptions.agent = proxyAgent;
+      }
       const req = mod.request(
-        {
-          hostname: url.hostname,
-          port: url.port || undefined,
-          path: url.pathname + url.search,
-          method: method.toUpperCase(),
-          headers: { "User-Agent": DEFAULT_UA, ...headers },
-          lookup: guardedLookup,
-        },
+        requestOptions,
         (r) => {
           settled = true;
           resolve(r);

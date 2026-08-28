@@ -18,18 +18,5 @@ export default [
       'prefer-const': ['error', { destructuring: 'all' }],
       'no-var': 'error'
     }
-  },
-  {
-    files: ['server/tests/**/*.js'],
-    languageOptions: {
-      ecmaVersion: 2022,
-      sourceType: 'script',
-      globals: {
-        node: true
-      }
-    },
-    rules: {
-      // Test-specific rules can go here
-    }
   }
 ];

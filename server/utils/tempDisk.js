@@ -12,7 +12,6 @@ const { AppError } = require("./errorFormatter");
 
 // Bytes reserved by in-flight downloads that may not exist on disk yet.
 const reservations = new Map(); // token -> bytes
-let nextToken = 1;
 
 /** Sum of on-disk dl_* files plus active reservations. */
 async function currentUsage(dir) {
@@ -55,18 +54,4 @@ async function assertDiskQuota(dir, quotaBytes, additionalBytes = 0) {
   }
 }
 
-/**
- * Reserve `bytes` for an in-flight job. Returns a release() function.
- */
-function reserve(bytes) {
-  const token = nextToken++;
-  reservations.set(token, Math.max(0, bytes));
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    reservations.delete(token);
-  };
-}
-
-module.exports = { currentUsage, assertDiskQuota, reserve, usageOnDisk };
+module.exports = { currentUsage, assertDiskQuota, usageOnDisk };

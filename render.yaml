@@ -35,3 +35,5 @@ services:
         value: /opt/render/project/src/bin/chrome
       - key: FFMPEG_PATH
         value: /opt/render/project/src/bin
+      - key: YTDLP_PROXY
+        sync: false

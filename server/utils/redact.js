@@ -82,10 +82,4 @@ function redactMessage(message) {
   return out;
 }
 
-/** Redact an HTTP request line like "/path?a=1&token=xyz". */
-function redactRequestPath(req) {
-  if (!req || !req.originalUrl) return "";
-  return redactUrl(req.originalUrl);
-}
-
-module.exports = { redactUrl, redactMessage, redactRequestPath, SENSITIVE_QUERY_KEYS };
+module.exports = { redactUrl, redactMessage, SENSITIVE_QUERY_KEYS };

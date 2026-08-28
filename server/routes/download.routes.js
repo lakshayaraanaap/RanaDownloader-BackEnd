@@ -8,18 +8,20 @@ const { validateDownloadBody, validateDownloadDirectQuery } = require("../valida
 const { optionalAuthenticate } = require("../middleware/auth.middleware");
 const { AppError } = require("../utils/errorFormatter");
 
+const requireAllowedRole = (req, res, next) => {
+  // If user is authenticated, check they have required role
+  if (req.user && !["user", "admin"].includes(req.user.role)) {
+    return next(new AppError("Access denied. Insufficient permissions.", 403));
+  }
+  next();
+};
+
 router.post(
   "/",
   optionalAuthenticate,
   downloadLimiter,
   validate(validateDownloadBody),
-  (req, res, next) => {
-    // If user is authenticated, check they have required role
-    if (req.user && !["user", "admin"].includes(req.user.role)) {
-      return next(new AppError("Access denied. Insufficient permissions.", 403));
-    }
-    next();
-  },
+  requireAllowedRole,
   downloadController.download
 );
 router.get(
@@ -27,13 +29,7 @@ router.get(
   optionalAuthenticate,
   downloadLimiter,
   validateQuery(validateDownloadDirectQuery),
-  (req, res, next) => {
-    // If user is authenticated, check they have required role
-    if (req.user && !["user", "admin"].includes(req.user.role)) {
-      return next(new AppError("Access denied. Insufficient permissions.", 403));
-    }
-    next();
-  },
+  requireAllowedRole,
   downloadController.downloadDirect
 );
 

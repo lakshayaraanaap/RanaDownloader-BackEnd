@@ -1,8 +1,4 @@
-const Ajv = require("ajv");
-const addFormats = require("ajv-formats");
-
-const ajv = new Ajv({ allErrors: true });
-addFormats(ajv);
+const ajv = require("./ajv");
 
 const contactSchema = {
   type: "object",
