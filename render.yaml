@@ -87,4 +87,6 @@ services:
     plan: free
     image:
       url: ghcr.io/imputnet/yt-session-generator:webserver
-    healthCheckPath: /
+    # The service exposes ONLY /token and /update (port 8080). A health check
+    # on "/" returns 404 -> Render restarts it forever. /token returns 200.
+    healthCheckPath: /token
