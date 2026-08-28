@@ -61,3 +61,30 @@ services:
         value: "9000"
       - key: API_AUTH_REQUIRED
         value: "1"
+      # YouTube fix: cobalt needs a session generator to obtain poTokens, or
+      # YouTube returns error.api.youtube.login. Point it at the companion
+      # service below (adjust URL if Render appends a hash on deploy).
+      - key: YOUTUBE_SESSION_SERVER
+        value: https://ranadownloader-yt-session.onrender.com/
+      - key: YOUTUBE_SESSION_INNERTUBE_CLIENT
+        value: WEB_EMBEDDED
+      - key: YOUTUBE_ALLOW_BETTER_AUDIO
+        value: "1"
+      # Free-tier Render IPs are frequently IP-reputation-blocked by media
+      # platforms (symptoms on cobalt: error.api.fetch.fail / fetch.empty on
+      # every service). Fixes, in order of preference:
+      #   1. Upgrade THIS service off the free plan (e.g. plan: starter).
+      #   2. Route cobalt's outgoing fetch through a residential/clean proxy:
+      #        HTTP_PROXY: http://user:pass@host:port
+      #        HTTPS_PROXY: http://user:pass@host:port
+      - key: HTTP_PROXY
+        sync: false
+      - key: HTTPS_PROXY
+        sync: false
+  - type: web
+    name: ranadownloader-yt-session
+    runtime: image
+    plan: free
+    image:
+      url: ghcr.io/imputnet/yt-session-generator:webserver
+    healthCheckPath: /

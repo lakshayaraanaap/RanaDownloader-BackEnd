@@ -143,7 +143,17 @@ class CobaltService {
     }
 
     if (!response.ok) {
-      throw this._mapError(response.status, null);
+      // Cobalt reports failures with status 4xx/5xx AND a JSON body that
+      // carries the real error code (e.g. error.api.youtube.login). Parse it
+      // before mapping so callers see the actual reason, not a bare status.
+      let code = null;
+      try {
+        const errBody = await response.json();
+        code = errBody?.error?.code || null;
+      } catch {
+        // body is not JSON (or empty) — fall back to the raw status
+      }
+      throw this._mapError(response.status, code);
     }
 
     let data;
