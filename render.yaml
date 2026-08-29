@@ -1,8 +1,27 @@
+# Render blueprint for RanaDownloader backend.
+#
+# Two services:
+#   1. ranadownloader-backend (Node, plan: starter) — main API (yt-dlp engine
+#      + its own po_token provider, ffmpeg, chromium, rotating proxy pool).
+#   2. ranadownloader-cobalt  (Docker, plan: free)  — self-hosted
+#      imputnet/cobalt:11 rescue for non-YouTube platforms.
+#
+# NOTE: the yt-session sidecar (cobalt/ytsession.Dockerfile) is intentionally
+# NOT in this blueprint. Its image exposes ONLY /token and /update, which do
+# real headless-Chromium po_token generation (30s+) with no cheap health-check
+# endpoint, so Render marks the deploy failed every time. YouTube is instead
+# served by the backend's yt-dlp (bgutil-ytdlp-pot-provider plugin installed in
+# render-build.sh).
+#
+# URL HASHES: Render appends -<hash> to service URLs when a service is created.
+# The -f62o URLs below are pinned to the CURRENT live services. If you ever
+# recreate the cobalt service the hash changes — update API_URL in this service
+# AND COBALT_API_URL on the backend (Dashboard -> Service -> Settings).
 services:
   - type: web
     name: ranadownloader-backend
     runtime: node
-    plan: free
+    plan: starter
     buildCommand: bash render-build.sh
     startCommand: export PATH="/opt/render/project/src/bin:$PATH" && npm start
     healthCheckPath: /health
@@ -37,17 +56,13 @@ services:
         value: /opt/render/project/src/bin
       - key: YTDLP_PROXY
         sync: false
-      # Cobalt (imputnet/cobalt) self-hosted download rescue.
-      # COBALT_API_URL: base URL of YOUR cobalt instance (the ranadownloader-cobalt
-      # service below). Render may append a hash to the URL after first deploy —
-      # verify the actual URL in the Dashboard (Service "cobalt" -> Settings) and
-      # update both API_URL in that service and this value if they differ.
-      # COBALT_API_KEY: UUID from your own cobalt/keys.json (Api-Key auth). Never
-      # committed — generate with:
-      #   node -e "console.log(crypto.randomUUID())"
-      # and set it here + in the compiled cobalt/keys.json on the cobalt service.
+      # Cobalt integration — must point at the LIVE cobalt service URL.
+      # Update both values (here + cobalt API_URL) if the service is recreated.
       - key: COBALT_API_URL
-        value: https://ranadownloader-cobalt.onrender.com/
+        value: https://ranadownloader-cobalt-f62o.onrender.com/
+      # COBALT_API_KEY must equal a UUID inside cobalt/keys.json (Api-Key auth).
+      # Set it in the dashboard as a Secret (never a plain value in this file).
+      # Placeholder in the repo keys.json: 00000000-0000-4000-8000-000000000000
       - key: COBALT_API_KEY
         sync: false
   - type: web
@@ -59,37 +74,28 @@ services:
     healthCheckPath: /
     envVars:
       - key: API_URL
-        value: https://ranadownloader-cobalt.onrender.com/
+        value: https://ranadownloader-cobalt-f62o.onrender.com/
       - key: API_PORT
         value: "9000"
       - key: API_AUTH_REQUIRED
         value: "1"
-      # YouTube fix: cobalt needs a session generator to obtain poTokens, or
-      # YouTube returns error.api.youtube.login. Point it at the companion
-      # service below (adjust URL if Render appends a hash on deploy).
-      - key: YOUTUBE_SESSION_SERVER
-        value: https://ranadownloader-yt-session.onrender.com/
-      - key: YOUTUBE_SESSION_INNERTUBE_CLIENT
-        value: WEB_EMBEDDED
       - key: YOUTUBE_ALLOW_BETTER_AUDIO
         value: "1"
-      # Free-tier Render IPs are frequently IP-reputation-blocked by media
-      # platforms (symptoms on cobalt: error.api.fetch.fail / fetch.empty on
-      # every service). Fixes, in order of preference:
-      #   1. Upgrade THIS service off the free plan (e.g. plan: starter).
-      #   2. Route cobalt's outgoing fetch through a residential/clean proxy:
+      # YouTube-via-Cobalt would need YOUTUBE_SESSION_SERVER (po_token), but the
+      # only public image for that cannot pass Render's health check (no cheap
+      # endpoint). Leave unset — YouTube is handled by the backend's yt-dlp.
+      # - key: YOUTUBE_SESSION_SERVER
+      #   value: https://ranadownloader-yt-session.onrender.com/
+      # - key: YOUTUBE_SESSION_INNERTUBE_CLIENT
+      #   value: WEB_EMBEDDED
+      # Free-tier datacenter IPs get IP-reputation-blocked by media platforms
+      # (symptoms on cobalt: error.api.fetch.fail / fetch.empty). Fixes, in
+      # order of preference:
+      #   1. Upgrade THIS service off the free plan (plan: starter).
+      #   2. Route cobalt's outgoing fetch through a clean proxy:
       #        HTTP_PROXY: http://user:pass@host:port
       #        HTTPS_PROXY: http://user:pass@host:port
       - key: HTTP_PROXY
         sync: false
       - key: HTTPS_PROXY
         sync: false
-  - type: web
-    name: ranadownloader-yt-session
-    runtime: docker
-    plan: free
-    dockerfilePath: cobalt/ytsession.Dockerfile
-    dockerContext: .
-    # The service exposes ONLY /token and /update (port 8080). A health check
-    # on "/" returns 404 -> Render restarts it forever. /token returns 200.
-    healthCheckPath: /token
