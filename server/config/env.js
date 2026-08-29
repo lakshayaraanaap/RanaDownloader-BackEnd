@@ -1,4 +1,4 @@
-require("dotenv").config();
+require("dotenv").config({ quiet: true });
 const fs = require("fs");
 
 const isProduction = process.env.NODE_ENV === "production";
@@ -55,7 +55,14 @@ const env = {
 
   // Set to "1"/"true" when behind a reverse proxy so req.ip reflects
   // X-Forwarded-For and rate limiting keys on real client IPs.
-  TRUST_PROXY: /^(1|true|yes)$/i.test(process.env.TRUST_PROXY || ""),
+  // On Render this is enabled automatically: Render's edge proxy overwrites
+  // X-Forwarded-For with the real client IP, so trusting one hop is safe and
+  // required for correct client-based rate limiting. On a directly-exposed
+  // host (no proxy) keep this OFF — trusting one hop a client can craft lets
+  // attackers rotate X-Forwarded-For to reset every rate limiter.
+  TRUST_PROXY: /^(1|true|yes)$/i.test(
+    process.env.TRUST_PROXY || (process.env.RENDER == null ? "" : "1")
+  ),
 
   // Directory containing ffmpeg/ffprobe binaries. Empty = resolve from PATH.
   FFMPEG_PATH: process.env.FFMPEG_PATH || "",

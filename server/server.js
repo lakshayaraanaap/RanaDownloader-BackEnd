@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const mongoose = require("mongoose");
 const app = require("./app");
 const env = require("./config/env");
 const connectDB = require("./config/db");
@@ -7,8 +8,9 @@ const logger = require("./utils/logger");
 
 // Janitor: finished downloads are deleted the moment streaming ends, but a
 // crash or abandoned request can orphan a tmp file — sweep them every 15 min.
+// Returns the timer so it can be cleared on shutdown.
 function startTmpJanitor() {
-  setInterval(() => {
+  const sweep = () => {
     const dir = path.join(__dirname, "uploads");
     let files;
     try {
@@ -27,7 +29,10 @@ function startTmpJanitor() {
         logger.warn(`Failed to delete old file ${p}: ${err.message}`);
       }
     }
-  }, 15 * 60 * 1000).unref();
+  };
+  const timer = setInterval(sweep, 15 * 60 * 1000);
+  timer.unref();
+  return { timer, sweep };
 }
 
 const startServer = async () => {
@@ -52,7 +57,7 @@ const startServer = async () => {
     };
     await verifyFFmpeg();
 
-    startTmpJanitor();
+    const janitor = startTmpJanitor();
 
     const server = app.listen(env.PORT, () => {
       logger.info(
@@ -75,25 +80,72 @@ const startServer = async () => {
 
     server.timeout = 600000;
     server.keepAliveTimeout = 65000;
+    // Node's default headersTimeout (60s) can fire on idle keep-alive
+    // connections before keepAliveTimeout — set it above keepAliveTimeout so
+    // long-lived sockets are closed by the keep-alive timer instead of a
+    // spurious "headers timeout" (Node docs recommend headersTimeout >= keepAliveTimeout).
+    server.headersTimeout = 66000;
 
-    // Safety net: active download streams can hold connections open for
-    // minutes; without this a stuck close() would delay the crash-restart
-    // (Render auto-restarts only after the process actually exits).
+    let shuttingDown = false;
+    const SHUTDOWN_GRACE_MS = 30000;
+
+    // Safety net: if graceful close stalls (a stuck keep-alive or an
+    // outbound request that never resolves) we must still exit, otherwise
+    // Render waits for the process to die before restarting/redeploying.
     const forceExit = () => {
-      logger.error("Graceful shutdown timed out — forcing exit");
+      logger.error(`Graceful shutdown timed out after ${SHUTDOWN_GRACE_MS / 1000}s — forcing exit`);
       process.exit(1);
     };
 
+    /**
+     * Production-grade shutdown:
+     * 1. Stop accepting new connections (server.close drains in-flight ones,
+     *    so an active download stream finishes rather than being cut off).
+     * 2. Clear background timers (tmp janitor).
+     * 3. Close the MongoDB connection.
+     * 4. Exit 0 on signal, 1 on fatal error — both bounded by a watchdog.
+     */
+    const shutdown = (reason, exitCode) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      logger.info(`Received ${reason} — shutting down gracefully`);
+
+      const finalize = () => {
+        clearInterval(janitor.timer);
+        janitor.sweep();
+        mongoose.connection.close().then(
+          () => {
+            logger.info("MongoDB connection closed");
+            logger.info("Server shut down cleanly");
+            process.exit(exitCode);
+          },
+          (err) => {
+            logger.error(`Error closing MongoDB connection: ${err.message}`);
+            process.exit(exitCode);
+          }
+        );
+      };
+
+      server.close((err) => {
+        if (err) logger.error(`Server close error: ${err.message}`);
+        finalize();
+      });
+      // Render sends SIGTERM then SIGKILLs after a grace window; never hold
+      // the process hostage waiting for a misbehaving connection.
+      setTimeout(forceExit, SHUTDOWN_GRACE_MS).unref();
+    };
+
+    process.on("SIGTERM", () => shutdown("SIGTERM", 0));
+    process.on("SIGINT", () => shutdown("SIGINT", 0));
+
     process.on("unhandledRejection", (err) => {
-      logger.error(`Unhandled Rejection: ${err.message}`);
-      server.close(() => process.exit(1));
-      setTimeout(forceExit, 10000).unref();
+      logger.error(`Unhandled Rejection: ${err && err.message ? err.message : err}`);
+      shutdown("unhandledRejection", 1);
     });
 
     process.on("uncaughtException", (err) => {
-      logger.error(`Uncaught Exception: ${err.message}`);
-      server.close(() => process.exit(1));
-      setTimeout(forceExit, 10000).unref();
+      logger.error(`Uncaught Exception: ${err && err.message ? err.message : err}\n${err && err.stack}`);
+      shutdown("uncaughtException", 1);
     });
   } catch (error) {
     logger.error(`Failed to start server: ${error.message}`);

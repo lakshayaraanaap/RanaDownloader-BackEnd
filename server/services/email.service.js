@@ -71,13 +71,20 @@ const sendPasswordResetEmail = async (to, resetToken) => {
   });
 };
 
+const htmlEscape = (value) => String(value ?? "")
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;")
+  .replace(/'/g, "&#39;");
+
 const sendWelcomeEmail = async (to, name) => {
   return sendMail({
     to,
     subject: "Welcome to RanaDownloader!",
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #333;">Welcome, ${name}!</h2>
+        <h2 style="color: #333;">Welcome, ${htmlEscape(name)}!</h2>
         <p>Your RanaDownloader account has been created successfully.</p>
         <p>You can now analyze media URLs and manage your download history.</p>
         <p style="color: #666; font-size: 13px;">

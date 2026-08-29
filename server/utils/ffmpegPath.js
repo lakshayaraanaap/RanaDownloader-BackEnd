@@ -9,10 +9,15 @@ const env = require("../config/env");
 function ffmpegBin(name = "ffmpeg") {
   const exe = process.platform === "win32" ? `${name}.exe` : name;
   if (env.FFMPEG_PATH) return path.join(env.FFMPEG_PATH, exe);
-  try {
-    const staticPath = require("ffmpeg-static");
-    if (staticPath) return staticPath;
-  } catch {}
+  // ffmpeg-static ships ONLY the ffmpeg binary (no ffprobe). Using it for
+  // ffprobe would return an ffmpeg executable named "ffprobe", which fails at
+  // runtime because the binary answers `-version` but has no ffprobe tooling.
+  if (name === "ffmpeg") {
+    try {
+      const staticPath = require("ffmpeg-static");
+      if (staticPath) return staticPath;
+    } catch {}
+  }
   return exe;
 }
 

@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node server/server.js",
     "dev": "nodemon server/server.js",
-    "lint": "eslint server/"
+    "lint": "eslint server/ scripts/",
+    "test": "node --test \"server/tests/**/*.test.js\"",
+    "platform:smoke": "node scripts/platform-smoke.js",
+    "verify": "npm run lint && npm test"
   },
   "keywords": [
     "ranadownloader",

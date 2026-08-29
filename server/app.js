@@ -11,8 +11,9 @@ const { generalLimiter } = require("./middleware/rateLimiter.middleware");
 
 const app = express();
 
-// Behind a reverse proxy (nginx etc.) this makes req.ip reflect
-// X-Forwarded-For so rate limiting keys on real client IPs.
+// Behind a reverse proxy (Render's edge, nginx, etc.) this makes req.ip
+// reflect the real client IP so rate limiting keys correctly. Only enabled
+// when TRUST_PROXY is set (auto-on for Render); see server/config/env.js.
 if (env.TRUST_PROXY) {
   app.set("trust proxy", 1);
 }

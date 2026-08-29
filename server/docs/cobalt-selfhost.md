@@ -99,26 +99,39 @@ COBALT_API_KEY=<your-uuid-here>
 - `ranadownloader-cobalt` (Docker web service — `cobalt/Dockerfile` bakes
   `cobalt/keys.json` into the `ghcr.io/imputnet/cobalt` image)
 
+The committed `cobalt/keys.json` contains a **placeholder** UUID only. Generate
+a real key before deploying (do not reuse the placeholder — anyone reading this
+repo would be able to authenticate to your instance):
+
+```sh
+node -e "console.log(crypto.randomUUID())"
+```
+
+Then set the SAME value in:
+1. `cobalt/keys.json` (the cobalt service's key store), and
+2. the backend service's `COBALT_API_KEY` Render environment variable
+   (marked `sync: false` — set it in the Dashboard, never in `render.yaml`).
+
 On Render:
 
 1. **Push this repo** to GitHub and create a Blueprint from `render.yaml`
    (New → Blueprint → "Blueprint instance"). Both services deploy together.
-2. Set the backend service's `MONGODB_URI`, `CORS_ORIGIN`, `APP_URL` and any
-   other `sync: false` values in the Dashboard.
+2. Set the backend service's `MONGODB_URI`, `CORS_ORIGIN`, `APP_URL`,
+   `COBALT_API_KEY` and any other `sync: false` values in the Dashboard.
 3. After the first deploy, check the **cobalt** service URL in the Dashboard
    (e.g. `https://ranadownloader-cobalt-<hash>.onrender.com/`). If it differs
    from `https://ranadownloader-cobalt.onrender.com/`, update **both**:
    - `API_URL` in the cobalt service, and
    - `COBALT_API_URL` in the backend service.
 4. Verify: `curl -H "Accept: application/json" https://<cobalt-url>/` returns
-   `{ "cobalt": ... }` and the backend `/health` reports `cobalt: "ok"`.
+   `{ "cobalt": ... }` and the backend `/ready` reports `cobalt: "ok"`.
 
 ### Render caveats
 
 - Free instances **sleep after inactivity**; the first rescue request spins the
   instance back up (cold start). Use a paid plan (e.g. Starter/Hobby) for both
   services if you need consistent downloads.
-- `cobalt/keys.json` holds the API key **in the repo**. It is only useful for
-  authenticated calls, but if the repo is public or shared, rotate the UUID:
-  generate a new one, replace it in `cobalt/keys.json`, the backend's
-  `COBALT_API_KEY`, and redeploy.
+- **Never commit a real API key.** `cobalt/keys.json` and `render.yaml` must
+  only ever contain the placeholder or a generated value you rotate afterwards.
+  If a key ever leaks, generate a new UUID and update it in `cobalt/keys.json`
+  and the backend's `COBALT_API_KEY`.

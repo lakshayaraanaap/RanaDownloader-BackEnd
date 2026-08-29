@@ -19,11 +19,8 @@ const connectDB = async () => {
     logger.warn("MongoDB disconnected");
   });
 
-  process.on("SIGINT", async () => {
-    await mongoose.connection.close();
-    logger.info("MongoDB connection closed due to app termination");
-    process.exit(0);
-  });
+  // Signal handling (SIGTERM/SIGINT) and graceful shutdown are owned by
+  // server.js so the HTTP server can drain in-flight requests first.
 };
 
 module.exports = connectDB;

@@ -1,5 +1,5 @@
 const logger = require("../utils/logger");
-const { formatError } = require("../utils/errorFormatter");
+const { formatError, AppError } = require("../utils/errorFormatter");
 const env = require("../config/env");
 const { redactUrl } = require("../utils/redact");
 
@@ -14,17 +14,17 @@ const errorHandler = (err, req, res, _next) => {
   if (!error.statusCode && err.statusCode) error.statusCode = err.statusCode;
   if (!error.statusCode && err.status) error.statusCode = err.status;
 
-  // Handle JSON parse errors from body-parser
-  if (err instanceof SyntaxError &&
-      (err.message.includes('Unexpected token') && err.message.includes('JSON') ||
-       err.type === 'entity.parse.failed')) {
-    error = { statusCode: 400, message: 'Invalid JSON payload' };
+  // Handle JSON parse errors from body-parser. Key off the robust `type`
+  // marker (http-errors' entity.parse.failed) rather than brittle message
+  // text — V8 changed the SyntaxError wording in newer Node versions.
+  if (err.type === "entity.parse.failed" ||
+      (err instanceof SyntaxError && err.statusCode === 400)) {
+    error = new AppError("Invalid JSON payload", 400);
   }
 
   // PayloadTooLargeError and friends expose a type like "entity.too.large"
   if (err.type === "entity.too.large") {
-    error.statusCode = 413;
-    error.message = "Request body exceeds the maximum allowed size";
+    error = new AppError("Request body exceeds the maximum allowed size", 413);
   }
 
   if (env.NODE_ENV !== "test") {
@@ -38,28 +38,25 @@ const errorHandler = (err, req, res, _next) => {
   }
 
   if (err.name === "CastError") {
-    error = { statusCode: 400, message: "Invalid ID format" };
+    error = new AppError("Invalid ID format", 400);
   }
 
   if (err.code === 11000) {
     const field = Object.keys(err.keyValue || {})[0];
-    error = {
-      statusCode: 409,
-      message: `Duplicate value for field: ${field}`,
-    };
+    error = new AppError(`Duplicate value for field: ${field}`, 409);
   }
 
   if (err.name === "ValidationError") {
     const messages = Object.values(err.errors).map((e) => e.message);
-    error = { statusCode: 400, message: "Validation error", errors: messages };
+    error = new AppError("Validation error", 400, messages);
   }
 
   if (err.name === "JsonWebTokenError") {
-    error = { statusCode: 401, message: "Invalid token" };
+    error = new AppError("Invalid token", 401);
   }
 
   if (err.name === "TokenExpiredError") {
-    error = { statusCode: 401, message: "Token expired" };
+    error = new AppError("Token expired", 401);
   }
 
   const statusCode = error.statusCode || 500;

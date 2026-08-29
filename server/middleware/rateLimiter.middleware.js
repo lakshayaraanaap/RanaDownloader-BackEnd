@@ -27,9 +27,14 @@ const generalLimiter = rateLimit({
 const authLimiter = rateLimit({
   windowMs: env.RATE_LIMIT_WINDOW_MS,
   max: Number.parseInt(env.AUTH_RATE_LIMIT_MAX, 10) || 15,
+  // Compute the human-readable window from the configured value so the message
+  // stays correct when RATE_LIMIT_WINDOW_MS is changed.
   message: {
     success: false,
-    message: "Too many authentication attempts, please try again after 15 minutes.",
+    message: `Too many authentication attempts, please try again after ${Math.max(
+      1,
+      Math.round(env.RATE_LIMIT_WINDOW_MS / 60000)
+    )} minutes.`,
   },
   standardHeaders: true,
   legacyHeaders: false,

@@ -42,11 +42,14 @@ services:
       # service below). Render may append a hash to the URL after first deploy —
       # verify the actual URL in the Dashboard (Service "cobalt" -> Settings) and
       # update both API_URL in that service and this value if they differ.
-      # COBALT_API_KEY: UUID from cobalt/keys.json (Api-Key auth).
+      # COBALT_API_KEY: UUID from your own cobalt/keys.json (Api-Key auth). Never
+      # committed — generate with:
+      #   node -e "console.log(crypto.randomUUID())"
+      # and set it here + in the compiled cobalt/keys.json on the cobalt service.
       - key: COBALT_API_URL
         value: https://ranadownloader-cobalt.onrender.com/
       - key: COBALT_API_KEY
-        value: 5c8d54b2-5834-44ce-ab50-007b6bf71837
+        sync: false
   - type: web
     name: ranadownloader-cobalt
     runtime: docker
@@ -83,10 +86,10 @@ services:
         sync: false
   - type: web
     name: ranadownloader-yt-session
-    runtime: image
+    runtime: docker
     plan: free
-    image:
-      url: ghcr.io/imputnet/yt-session-generator:webserver
+    dockerfilePath: cobalt/ytsession.Dockerfile
+    dockerContext: .
     # The service exposes ONLY /token and /update (port 8080). A health check
     # on "/" returns 404 -> Render restarts it forever. /token returns 200.
     healthCheckPath: /token

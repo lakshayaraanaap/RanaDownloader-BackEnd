@@ -795,13 +795,9 @@ async function fetchMetadata(url) {
     };
   }
 
-  // If yt-dlp failed, surface a targeted error (or the raw failure)
-  if (ytDlpError) {
-    throw ytDlpError;
-  }
-
-  // If we get here without ytDlpSuccess being true and without throwing an error,
-  // it means both yt-dlp and Cobalt failed silently - throw a generic error
+  // If yt-dlp failed, map the raw child-process failure into a user-facing
+  // AppError below — NEVER rethrow the exec error, or every blocked/deleted/
+  // geo-restricted/rate-limited video surfaces as an opaque 500.
   if (ytDlpError) {
     const stderr = ytDlpError.stderr || ytDlpError.message || "";
     if (platformKey === "FACEBOOK") {

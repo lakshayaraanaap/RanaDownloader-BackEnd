@@ -14,6 +14,7 @@ Scalable backend API for RanaDownloader built with Node.js, Express.js, MongoDB,
 - **Media Pipeline:** yt-dlp, ffmpeg/ffprobe, Puppeteer (headless Chromium)
 - **Logging:** Winston + Morgan (sensitive values redacted)
 - **Compression:** compression
+- **CI:** GitHub Actions (lint + tests + audit) on every push / PR
 
 ## Project Structure
 
@@ -48,6 +49,14 @@ cd Backend
 npm install
 ```
 
+## Verification
+
+```bash
+npm run verify        # eslint + full unit/integration test suite
+npm run platform:smoke   # live analyze across all supported platforms
+node scripts/perf.js     # startup time, memory, latency metrics
+```
+
 ## Configuration
 
 ```bash
@@ -67,8 +76,11 @@ Edit `.env` with your values:
 | `CORS_ORIGIN` | Comma-separated allowed origins | `http://localhost:3000` |
 | `RATE_LIMIT_WINDOW_MS` | General rate limit window (ms) | `900000` |
 | `RATE_LIMIT_MAX` | Max general requests per window | `100` |
-| `AUTH_RATE_LIMIT_MAX` | Auth attempts per 15 min / IP | `15` |
+| `AUTH_RATE_LIMIT_MAX` | Auth attempts per window / IP | `15` |
+| `ANALYZE_RATE_LIMIT_MAX` | Analyze requests per window / IP | `40` |
+| `DOWNLOAD_RATE_LIMIT_MAX` | Download requests per window / IP | `30` |
 | `CONTACT_RATE_LIMIT_MAX` | Contact messages per hour / IP | `5` |
+| `TRUST_PROXY` | Trust one reverse-proxy hop for `req.ip` (auto-enables on Render) | `0` |
 | `MAX_REDIRECTS` | Outbound redirect hops (0–10) | `5` |
 | `REQUEST_TIMEOUT_MS` | Outbound request timeout | `30000` |
 | `MAX_REMOTE_BYTES` | Cap for in-memory remote responses | `536870912` (512 MB) |
@@ -76,8 +88,12 @@ Edit `.env` with your values:
 | `MAX_CONCURRENT_DOWNLOADS` | Parallel server-side downloads | `3` |
 | `MAX_TEMP_DISK_BYTES` | Temp-disk quota across all downloads | `8589934592` (8 GB) |
 | `MAX_MEDIA_DURATION_SECONDS` | Reject media longer than this | `21600` (6 h) |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | Outbound email for password resets | (none) |
+| `EMAIL_FROM` | From address on outgoing mail | `noreply@ranadownloader.com` |
+| `APP_URL` | Frontend URL used in reset emails | `http://localhost:5173` |
 | `FFMPEG_PATH` | Directory holding ffmpeg/ffprobe binaries | (PATH) |
 | `YTDLP_COOKIES_FILE` | Netscape cookies.txt from a logged-in browser (best fix for YouTube bot-checks) | (none) |
+| `INSTAGRAM_COOKIE` | `sessionid` cookie value for authenticated Instagram fetches | (none) |
 | `YTDLP_PROXY` | Static proxy `http://user:pass@host:port`; when set, rotation is bypassed | (none) |
 | `PROXY_LIST_URLS` | Comma-separated free-proxy list URLs to aggregate | 9 quality-ordered sources |
 | `PROXY_POOL_SIZE` | Working proxies kept in the rotating pool | `5` |
@@ -85,6 +101,11 @@ Edit `.env` with your values:
 | `PROXY_PROBE_WORKERS` | Concurrent yt-dlp smoke tests during a refresh | `6` |
 | `PROXY_POOL_TTL` | ms after which the pool is re-probed | `600000` |
 | `PROXY_POOL_OFF` | `1` disables proxy rotation (always go direct) | `0` |
+| `COBALT_API_URL` | Self-hosted Cobalt instance base URL | (none) |
+| `COBALT_API_KEY` | Cobalt API key (UUID from your `cobalt/keys.json`) | (none) |
+| `COBALT_FALLBACK_ENABLED` | Use Cobalt as a fallback when yt-dlp fails | `1` |
+| `COBALT_PLATFORMS` | Platforms routed to Cobalt | all platforms |
+| `COBALT_VIDEO_QUALITY` | Preferred quality sent to Cobalt | `1080` |
 
 ## Running
 
@@ -157,8 +178,9 @@ npm test
 
 ## Supported Platforms
 
-YouTube, Vimeo, Instagram, TikTok, Twitter/X, Facebook, Reddit, Pinterest,
-LinkedIn, Snapchat, Rumble, Threads, Bluesky, ShareChat
+YouTube, Facebook, Twitter/X, Pinterest, Instagram, Reddit, LinkedIn, Threads,
+Snapchat, ShareChat, TikTok, Vimeo, Dailymotion, Twitch, Bilibili, VK, Rumble,
+Bluesky, Loom, Newgrounds, Ok.ru, Rutube, SoundCloud, Streamable, Tumblr
 
 > **Note:** The media analysis endpoint provides safe metadata only (title, thumbnail, platform detection). It does not bypass platform restrictions or download copyrighted content.
 
@@ -177,8 +199,40 @@ LinkedIn, Snapchat, Rumble, Threads, Bluesky, ShareChat
   concurrency semaphore, and a temp-disk quota on the media pipeline
 - Input validation with strict AJV schemas (no unknown fields, cookies never
   accepted via query string)
+- Malformed JSON bodies return `400 Invalid JSON payload` and oversized bodies
+  a `413` — never opaque 500s; yt-dlp failures are translated to clean 4xx
+  errors (private/deleted/geo-blocked/login-required/content-restricted)
 - Log redaction of signed query params, cookies, and bearer/JWT strings
 - Cascade deletion of personal data on account deletion
+- Graceful shutdown: drains open connections, sweeps temp files, closes
+  MongoDB, then exits (with a watchdog if draining hangs)
+
+## Production Deployment (Render)
+
+`render.yaml` is a fully-defined Render blueprint: a Node web service
+(`ranadownloader-backend`) plus two Docker companions (`ranadownloader-cobalt`
+and `ranadownloader-yt-session`). Deploy it via **New → Blueprint → render.yaml**.
+
+- **Build** — `render-build.sh`: installs `yt-dlp`, `ffmpeg`/`ffprobe` into
+  `bin/`, runs `npm ci`, installs Chromium runtime libraries, and downloads a
+  bundled `chrome` for Puppeteer (`PUPPETEER_CACHE_DIR` / `PUPPETEER_EXECUTABLE_PATH`
+  / `FFMPEG_PATH` point at `bin/` and the `.cache`).
+- **Secrets are never committed.** `MONGODB_URI`, `CORS_ORIGIN`, `APP_URL`,
+  `COBALT_API_KEY`, `YTDLP_PROXY` are marked `sync: false` and must be set once
+  in the Render dashboard. `JWT_SECRET` / `JWT_REFRESH_SECRET` use
+  `generateValue: true`.
+- **Client IPs** — `TRUST_PROXY` auto-enables on Render (their edge overwrites
+  `X-Forwarded-For`), so rate limiting keys on real client IPs. On a host you
+  expose directly to the internet, do **not** set it (`X-Forwarded-For` spoofing
+  would bypass the limiters).
+- **Health** — `healthCheckPath: /health` is a liveness probe (safe on free
+  tier). Use `GET /ready` manually afterwards to confirm MongoDB + media
+  binaries + bundled Chromium.
+- **Cobalt key rotation** — on a fresh deploy Render may append a hash to the
+  cobalt service URL; verify it in the dashboard and update `COBALT_API_URL`.
+  Regenerate `COBALT_API_KEY` with `node -e "console.log(crypto.randomUUID())"`
+  and keep the matching UUID in `cobalt/keys.json` (see
+  `server/docs/cobalt-selfhost.md`).
 
 ## Free-Proxy Rotation
 

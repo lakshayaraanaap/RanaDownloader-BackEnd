@@ -284,15 +284,19 @@ async function ssrfPost(urlString, body, opts = {}) {
 
     const res = await new Promise((resolve, reject) => {
       let settled = false;
+      const requestOptions = {
+        hostname: url.hostname,
+        port: url.port || undefined,
+        path: url.pathname + url.search,
+        method: "POST",
+        headers: sendHeaders,
+        lookup: guardedLookup,
+      };
+      if (proxyAgent) {
+        requestOptions.agent = proxyAgent;
+      }
       const req = mod.request(
-        {
-          hostname: url.hostname,
-          port: url.port || undefined,
-          path: url.pathname + url.search,
-          method: "POST",
-          headers: sendHeaders,
-          lookup: guardedLookup,
-        },
+        requestOptions,
         (r) => {
           settled = true;
           resolve(r);
